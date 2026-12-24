@@ -227,7 +227,7 @@ function init() {
     if (process.env.DATABASE_URL) {
       try {
         const { Pool } = require('pg');
-        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: true }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
+        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
         await Promise.all(COLLECTIONS.map(c => pool.query(`CREATE TABLE IF NOT EXISTS worknest_${c} (
             id TEXT PRIMARY KEY, data JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT now())`)));
         // Deny direct PostgREST/anon access; API connects as table owner.
