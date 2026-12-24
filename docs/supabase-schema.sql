@@ -97,3 +97,13 @@ create index if not exists idx_worknest_offers_request on worknest_offers ((data
 --      ADMIN_EMAIL / ADMIN_PASSWORD = your admin login (optional but recommended)
 -- 4. Redeploy. GET /api/health should report "dbMode": "postgres".
 -- Never commit the connection string or passwords to Git.
+create table if not exists worknest_reports (
+  id text primary key, data jsonb not null, created_at timestamptz default now()
+);
+-- Uploaded files (profile photos, gig thumbnails/gallery, intro/gig videos,
+-- chat and delivery attachments). Served by GET /api/media/:id; never bulk-loaded.
+create table if not exists worknest_media (
+  id text primary key, data jsonb not null, created_at timestamptz default now()
+);
+alter table worknest_reports enable row level security;
+alter table worknest_media enable row level security;

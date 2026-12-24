@@ -3,10 +3,10 @@
 **Live:** https://worknest-freelance-marketplace.vercel.app
 **Repository:** https://github.com/hariskhan123786/WORKNEST
 
-A full-stack freelancing marketplace in the style of Fiverr/Upwork, with three
-separate account types, gigs with priced packages, proposals that become
-contracts, a complete milestone lifecycle, chat, reviews and an admin
-dashboard.
+A full-stack freelancing marketplace in the style of Fiverr/Upwork. One
+account works in buyer mode and seller mode (switch from the profile menu),
+with gigs and priced packages, proposals that become contracts, a complete
+milestone lifecycle, chat with attachments, reviews and an admin dashboard.
 
 ## Account types (enforced server-side)
 
@@ -25,15 +25,23 @@ dashboard.
 
 ## Features
 
-- Premium responsive UI: hero with search, category tiles, gig cards with
-  generated SVG cover artwork and seller avatars, top-seller cards
+- Plain professional responsive UI: search, category list, gig cards with
+  seller-uploaded thumbnails (plain title-card fallback), seller profiles
+  with photo, cover and introduction video uploads
+- Uploads: profile photo/cover, introduction video, gig thumbnail, gallery
+  images (up to 3), gig video, portfolio images, chat and delivery
+  attachments — magic-byte validated, size-capped, served from
+  `/api/media/:id` (image 3MB, video 8MB, document 5MB)
+- Account: buyer/seller mode switch, sign out from header/sidebar/mobile
+  menu, forgot-password email reset (Supabase Auth), change password,
+  vacation mode, follow sellers, seller replies to reviews, contract disputes
 - Search, category chips, price/rating/delivery/online filters, sorting
   (recommended, rating, orders, fastest, price, newest), pagination
-- Gig detail: gallery with cover variants, Basic/Standard/Premium package
+- Gig detail: video + image gallery, Basic/Standard/Premium package
   tabs and comparison table, seller card, reviews, related gigs, order form
 - Premium gig studio: live buyer preview, gig-quality checklist/score,
   autosaved drafts, category picker, subcategory, search tags, description
-  templates, cover themes/styles, package earnings estimate, gig extras and
+  templates, thumbnail/gallery/video uploads, package earnings estimate, gig extras and
   FAQ editors, requirements quick-add, publish confirmation
 - Seller gig management: pause/resume, duplicate, delete guard for active
   work, analytics (views, orders, conversion, revenue, pending orders)

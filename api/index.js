@@ -9,7 +9,8 @@ const path = require('path');
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"});next();});
+app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"});next();});
+app.use('/api/uploads', express.json({ limit: '11mb' }));
 app.use(express.json({ limit: '256kb' }));
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use((e, req, res, next) => { if (e && (e.type === 'entity.parse.failed' || e.type === 'entity.too.large')) return res.status(e.status || 400).json({ error: e.type === 'entity.too.large' ? 'Request is too large.' : 'Invalid request data.' }); next(e); });
@@ -18,7 +19,7 @@ app.set('etag', 'strong');
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
-const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites', 'requests', 'offers', 'reports'];
+const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites', 'requests', 'offers', 'reports', 'media'];
 let db = Object.fromEntries(COLLECTIONS.map(c => [c, []]));
 let dbMode = 'memory';
 let pool = null;
@@ -141,9 +142,10 @@ async function removeRecord(collection, recordId) {
   await pool.query(`DELETE FROM worknest_${collection} WHERE id = $1`, [recordId]);
 }
 async function loadFromPg() {
-  const results = await Promise.all(COLLECTIONS.map(c =>
+  const cols = COLLECTIONS.filter(c => c !== 'media'); // media blobs are fetched on demand, never bulk-loaded
+  const results = await Promise.all(cols.map(c =>
     pool.query(`SELECT data FROM worknest_${c} ORDER BY created_at ASC`)));
-  COLLECTIONS.forEach((c, i) => { db[c] = results[i].rows.map(r => r.data); });
+  cols.forEach((c, i) => { db[c] = results[i].rows.map(r => r.data); });
   lastLoadAt = Date.now(); statsCache = null;
 }
 const isSeedEmail = e => /@(worknest|technest)\.local$/i.test(String(e || ''));
@@ -298,7 +300,7 @@ function userStats() {
 }
 function publicUser(u, includePrivate) {
   if (!u) return null;
-  const { password, email, ...rest } = u;
+  const { password, email, resetTokenHash, resetExpiresAt, ...rest } = u;
   if (includePrivate === true) rest.email = email;
   const st = userStats(), rs = st.reviews[u.id] || [];
   rest.rating = st.avg(rs); rest.reviewCount = rs.length;
@@ -309,7 +311,7 @@ function publicUser(u, includePrivate) {
 function slimSeller(u) {
   if (!u) return null;
   const st = userStats(), rs = st.reviews[u.id] || [];
-  return { id: u.id, name: u.name, headline: u.headline, bio: String(u.bio || '').slice(0, 140), avatarHue: u.avatarHue,
+  return { id: u.id, name: u.name, headline: u.headline, bio: String(u.bio || '').slice(0, 140), avatarHue: u.avatarHue, avatarUrl: u.avatarUrl || '', coverUrl: u.coverUrl || '',
     sellerLevel: u.sellerLevel, online: !!u.online, location: u.location,
     responseTime: u.responseTime, skills: (u.skills || []).slice(0, 4),
     rating: st.avg(rs), reviewCount: rs.length, activeGigs: st.gigs[u.id] || 0 };
@@ -419,6 +421,8 @@ async function optionalViewer(req) {
   const payload = readToken(raw);
   return payload ? byId('users', payload.id) : null;
 }
+const MEDIA_URL_RE = /^\/api\/media\/[0-9a-f-]{36}$/i;
+const mediaUrl = v => { const t = clean(v, 80); return MEDIA_URL_RE.test(t) ? t : ''; };
 const sellerActive = g => { const o = byId('users', g.ownerId); return o && o.status === 'active'; };
 /* general write rate limit (auth routes have stricter limits) */
 app.use('/api', (req, res, next) => {
@@ -588,7 +592,13 @@ app.patch('/api/profile', auth, wrap(async (req, res) => {
   if (Array.isArray(req.body.languages)) u.languages = req.body.languages.map(s => clean(s, 40)).filter(Boolean).slice(0, 8);
   if (typeof req.body.online === 'boolean') { u.online = req.body.online; u.lastActiveAt = now(); }
   if (hasContactInfo(u.headline, u.bio)) return err(res, 400, 'Please remove email, phone or social handles from your profile — keep contact inside WorkNest.');
-  if (Array.isArray(req.body.portfolio)) u.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development' })).filter(p => p.title);
+  if (Array.isArray(req.body.portfolio)) u.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development', imageUrl: mediaUrl(p.imageUrl), description: clean(p.description, 300) })).filter(p => p.title);
+  if (req.body.avatarUrl != null) u.avatarUrl = mediaUrl(req.body.avatarUrl);
+  if (req.body.coverUrl != null) u.coverUrl = mediaUrl(req.body.coverUrl);
+  if (req.body.videoUrl != null) u.videoUrl = mediaUrl(req.body.videoUrl);
+  if (req.body.education != null) u.education = clean(req.body.education, 200);
+  if (Array.isArray(req.body.certifications)) u.certifications = req.body.certifications.map(x => clean(x, 120)).filter(Boolean).slice(0, 10);
+  if (typeof req.body.vacationMode === 'boolean') { u.vacationMode = req.body.vacationMode; if (u.vacationMode) u.online = false; }
   await persist('users', u);
   res.json({ user: publicUser(u, true) });
 }));
@@ -609,6 +619,117 @@ app.post('/api/auth/change-password', auth, rateLimit(10,15*60*1000), wrap(async
   req.user.password = hashPassword(nextPw); await persist('users', req.user);
   res.json({ ok: true });
 }));
+
+/* ---------------- uploads (profile / gig / video / attachments) ----------------
+   Files are validated by magic bytes, stored as media records (Postgres
+   JSONB in production, memory locally) and served from /api/media/:id.
+   Images are compressed in the browser before upload. Limits keep the
+   database healthy: image 3MB, video 8MB, document 5MB. */
+const memoryMedia = new Map();
+const UPLOAD_KINDS = {
+  image: { mimes: { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }, max: 3 * 1024 * 1024 },
+  video: { mimes: { 'video/mp4': 'mp4', 'video/webm': 'webm' }, max: 8 * 1024 * 1024 },
+  document: { mimes: { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }, max: 5 * 1024 * 1024 },
+};
+function sniffMime(buf) {
+  if (buf.length > 12 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (buf.length > 6 && buf.toString('ascii', 0, 3) === 'GIF') return 'image/gif';
+  if (buf.length > 12 && buf.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  if (buf.length > 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'video/webm';
+  if (buf.length > 5 && buf.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
+  return '';
+}
+app.post('/api/uploads', auth, rateLimit(60, 15 * 60 * 1000), wrap(async (req, res) => {
+  const kind = clean(req.body.kind, 20);
+  const spec = UPLOAD_KINDS[kind];
+  if (!spec) return err(res, 400, 'Upload kind must be image, video or document.');
+  const m = /^data:([\w/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.dataUrl || ''));
+  if (!m) return err(res, 400, 'Please choose a file to upload.');
+  const buf = Buffer.from(m[2], 'base64');
+  if (!buf.length) return err(res, 400, 'That file appears to be empty.');
+  if (buf.length > spec.max) return err(res, 413, `File is too large. ${kind === 'video' ? 'Videos' : kind === 'image' ? 'Images' : 'Documents'} can be up to ${Math.round(spec.max / 1048576)}MB.`);
+  const mime = sniffMime(buf);
+  if (!mime || !spec.mimes[mime])
+    return err(res, 400, kind === 'video' ? 'Please upload an MP4 or WebM video.' : kind === 'image' ? 'Please upload a PNG, JPG, WebP or GIF image.' : 'Please upload a PDF or image file.');
+  const record = { id: id(), ownerId: req.user.id, kind, mime, name: clean(req.body.name, 120) || ('upload.' + spec.mimes[mime]),
+    size: buf.length, data: buf.toString('base64'), createdAt: now() };
+  if (pool) await persist('media', record); else memoryMedia.set(record.id, record);
+  res.status(201).json({ url: '/api/media/' + record.id, name: record.name, size: record.size, mime });
+}));
+app.get('/api/media/:id', wrap(async (req, res) => {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return err(res, 404, 'File not found.');
+  let record = memoryMedia.get(req.params.id);
+  if (!record && pool) {
+    const r = await pool.query('SELECT data FROM worknest_media WHERE id = $1', [req.params.id]);
+    record = r.rows[0] && r.rows[0].data;
+  }
+  if (!record) return err(res, 404, 'File not found.');
+  const buf = Buffer.from(record.data, 'base64');
+  res.set({ 'Content-Type': record.mime, 'Content-Length': buf.length,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Content-Disposition': (record.kind === 'document' ? 'attachment' : 'inline') + '; filename="' + String(record.name || 'file').replace(/["\r\n]/g, '') + '"' });
+  res.send(buf);
+}));
+
+/* ---------------- account mode switch (buyer <-> seller) ---------------- */
+app.post('/api/profile/switch-role', auth, wrap(async (req, res) => {
+  const u = req.user;
+  if (u.role === 'admin') return err(res, 403, 'Admin accounts cannot switch mode.');
+  const role = clean(req.body.role, 20);
+  if (!['buyer', 'seller'].includes(role)) return err(res, 400, 'Choose buyer or seller mode.');
+  if (role === u.role) return res.json({ user: publicUser(u, true) });
+  u.role = role;
+  if (role === 'seller') {
+    if (!u.sellerLevel) u.sellerLevel = 'New Seller';
+    if (u.online == null) u.online = true;
+    if (!Array.isArray(u.skills)) u.skills = [];
+    if (!Array.isArray(u.portfolio)) u.portfolio = [];
+  }
+  await persist('users', u);
+  const out = { user: publicUser(u, true) };
+  if (!supabaseAuthOn()) out.token = signToken(u); // local token carries the role
+  res.json(out);
+}));
+
+/* ---------------- forgot / reset password ---------------- */
+app.post('/api/auth/forgot-password', rateLimit(5, 15 * 60 * 1000), wrap(async (req, res) => {
+  const email = clean(req.body.email, 160).toLowerCase();
+  const generic = { ok: true, message: 'If an account exists for that email, a password reset link is on its way. Check your inbox and spam folder.' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 400, 'Please enter a valid email address.');
+  if (supabaseAuthOn()) {
+    await supaAuth('/recover', { body: { email } }).catch(() => {});
+    return res.json(generic);
+  }
+  const u = db.users.find(x => x.email === email && x.role !== 'admin');
+  if (u) {
+    const raw = crypto.randomBytes(32).toString('hex');
+    u.resetTokenHash = crypto.createHash('sha256').update(raw).digest('hex');
+    u.resetExpiresAt = Date.now() + 60 * 60 * 1000;
+    await persist('users', u);
+    if (!process.env.VERCEL && process.env.NODE_ENV !== 'production') generic.devResetToken = raw;
+  }
+  res.json(generic);
+}));
+app.post('/api/auth/reset-password', rateLimit(10, 15 * 60 * 1000), wrap(async (req, res) => {
+  const nextPw = String(req.body.newPassword || '');
+  if (nextPw.length < 8 || nextPw.length > 128) return err(res, 400, 'New password must be 8–128 characters.');
+  const accessToken = clean(req.body.accessToken, 2000);
+  if (supabaseAuthOn() && accessToken) {
+    const upd = await supaAuth('/user', { method: 'PUT', token: accessToken, body: { password: nextPw } });
+    if (!upd.ok) return err(res, 400, 'This reset link is invalid or has expired. Request a new one.');
+    return res.json({ ok: true });
+  }
+  const raw = clean(req.body.token, 200);
+  const hash = crypto.createHash('sha256').update(raw).digest('hex');
+  const u = db.users.find(x => x.resetTokenHash === hash && x.resetExpiresAt > Date.now());
+  if (!u) return err(res, 400, 'This reset link is invalid or has expired. Request a new one.');
+  u.password = hashPassword(nextPw); u.resetTokenHash = ''; u.resetExpiresAt = 0;
+  await persist('users', u);
+  res.json({ ok: true });
+}));
+
 /* ---------------- gigs CRUD (seller) ---------------- */
 function validateGig(body) {
   const title = clean(body.title, 140), category = clean(body.category, 60);
@@ -639,7 +760,10 @@ function validateGig(body) {
     tags: (Array.isArray(body.tags) ? body.tags : []).map(t => clean(t, 30)).filter(Boolean).slice(0, 8),
     requirements: clean(body.requirements, 1000) || 'Please share your goals, reference links and deadline.',
     extras:(Array.isArray(body.extras)?body.extras:[]).slice(0,6).map((x,i)=>({id:clean(x.id,40)||'extra-'+i,title:clean(x.title,80),description:clean(x.description,180),price:num(x.price,5,100000)||0,extraDays:Math.round(num(x.extraDays,-7,30)||0)})).filter(x=>x.title&&x.price),
-    faqs:(Array.isArray(body.faqs)?body.faqs:[]).slice(0,8).map(x=>({q:clean(x.q,160),a:clean(x.a,600)})).filter(x=>x.q&&x.a) } };
+    faqs:(Array.isArray(body.faqs)?body.faqs:[]).slice(0,8).map(x=>({q:clean(x.q,160),a:clean(x.a,600)})).filter(x=>x.q&&x.a),
+    imageUrl: mediaUrl(body.imageUrl),
+    gallery: (Array.isArray(body.gallery) ? body.gallery : []).map(mediaUrl).filter(Boolean).slice(0, 3),
+    videoUrl: mediaUrl(body.videoUrl) } };
 }
 app.post('/api/gigs', auth, requireRole('seller'), wrap(async (req, res) => {
   const { value, error } = validateGig(req.body || {});
@@ -728,6 +852,22 @@ app.post('/api/favorites/:gigId', auth, wrap(async (req, res) => {
   db.favorites.push(f); await persist('favorites', f);
   res.json({ saved: true });
 }));
+
+app.post('/api/follow/:sellerId', auth, wrap(async (req, res) => {
+  const seller = byId('users', req.params.sellerId);
+  if (!seller || seller.role !== 'seller') return err(res, 404, 'Seller not found.');
+  if (seller.id === req.user.id) return err(res, 400, 'You cannot follow yourself.');
+  const existing = db.favorites.find(f => f.userId === req.user.id && f.sellerId === seller.id);
+  if (existing) { db.favorites = db.favorites.filter(f => f.id !== existing.id); await removeRecord('favorites', existing.id); return res.json({ following: false }); }
+  const f = { id: id(), userId: req.user.id, sellerId: seller.id, createdAt: now() };
+  db.favorites.push(f); await persist('favorites', f);
+  await notify(seller.id, `${req.user.name} started following your profile.`, '#/seller/' + seller.id);
+  res.json({ following: true });
+}));
+app.get('/api/following', auth, (req, res) => {
+  const ids = db.favorites.filter(f => f.userId === req.user.id && f.sellerId).map(f => f.sellerId);
+  res.json({ sellers: db.users.filter(u => ids.includes(u.id)).map(slimSeller), ids });
+});
 
 /* ---------------- buyer requests & custom offers ---------------- */
 app.get('/api/requests', publicCache, (req,res)=>res.json({requests:db.requests.filter(r=>r.status==='open').slice().reverse().map(r=>({...r,buyer:publicUser(byId('users',r.buyerId)),offers:db.offers.filter(o=>o.requestId===r.id).length}))}));
@@ -873,6 +1013,16 @@ app.patch('/api/contracts/:id', auth, wrap(async (req, res) => {
     await notify(req.user.id === c.buyerId ? c.sellerId : c.buyerId, `Contract cancelled: "${c.gigTitle}".`, '#/orders');
     return res.json({ contract: contractView(c) });
   }
+  if (action === 'dispute') {
+    if (!isParty(c, req.user) || req.user.role === 'admin') return err(res, 403, 'Only the buyer or seller can open a dispute.');
+    if (c.status !== 'active') return err(res, 409, 'Only active contracts can be disputed.');
+    const reason = clean(req.body.reason, 1000);
+    if (reason.length < 10) return err(res, 400, 'Please describe the problem (at least 10 characters).');
+    c.status = 'disputed'; c.disputeReason = reason; c.disputedBy = req.user.id; c.disputedAt = now();
+    await persist('contracts', c);
+    await notify(req.user.id === c.buyerId ? c.sellerId : c.buyerId, `A dispute was opened on "${c.gigTitle}". Admin will review it.`, '#/contract/' + c.id);
+    return res.json({ contract: contractView(c) });
+  }
   return err(res, 400, 'Unknown action.');
 }));
 
@@ -926,7 +1076,7 @@ app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
   if (action === 'submit') {
     if (req.user.id !== c.sellerId) return err(res, 403, 'Only the seller can submit work.');
     if (!['pending', 'revision'].includes(m.status)) return err(res, 409, `Milestone is ${m.status}; it cannot be submitted now.`);
-    m.status = 'submitted'; m.submissionNote = clean(req.body.note, 1500); m.submittedAt = now();
+    m.status = 'submitted'; m.submissionNote = clean(req.body.note, 1500); m.submittedAt = now(); m.attachmentUrl = mediaUrl(req.body.attachmentUrl); m.attachmentName = clean(req.body.attachmentName, 120);
     await persist('milestones', m);
     await notify(c.buyerId, `Work submitted for milestone "${m.title}" on "${c.gigTitle}".`, '#/contract/' + c.id);
   } else if (action === 'approve') {
@@ -950,7 +1100,8 @@ app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
 /* ---------------- messages & reviews ---------------- */
 async function postMessage(req, res, scope) {
   const text = clean(req.body.text, 2000);
-  if (!text) return err(res, 400, 'Message cannot be empty.');
+  const attachmentUrl = mediaUrl(req.body.attachmentUrl);
+  if (!text && !attachmentUrl) return err(res, 400, 'Message cannot be empty.');
   if (req.user.role === 'admin') return err(res, 403, 'Admins can review conversations but cannot message as a buyer or seller.');
   if (hasContactInfo(text)) return err(res, 400, 'For your safety, keep contact details and payment inside WorkNest.');
   let otherId, link;
@@ -969,7 +1120,7 @@ async function postMessage(req, res, scope) {
   }
   const m = { id: id(), contractId: scope === 'contract' ? req.params.id : null,
     proposalId: scope === 'proposal' ? req.params.id : null,
-    senderId: req.user.id, senderName: req.user.name, text, createdAt: now() };
+    senderId: req.user.id, senderName: req.user.name, text, attachmentUrl, attachmentName: clean(req.body.attachmentName, 120), createdAt: now() };
   db.messages.push(m); await persist('messages', m);
   await notify(otherId, `New message from ${req.user.name}`, link);
   res.status(201).json({ message: m });
@@ -996,6 +1147,17 @@ app.post('/api/contracts/:id/review', auth, wrap(async (req, res) => {
   db.reviews.push(r); await persist('reviews', r);
   await notify(c.sellerId, `You received a ${rating}-star review for "${c.gigTitle}".`, '#/seller/' + c.sellerId);
   res.status(201).json({ review: r });
+}));
+
+app.patch('/api/reviews/:id/reply', auth, wrap(async (req, res) => {
+  const r = byId('reviews', req.params.id);
+  if (!r) return err(res, 404, 'Review not found.');
+  if (r.sellerId !== req.user.id) return err(res, 403, 'Only the reviewed seller can reply.');
+  const reply = clean(req.body.reply, 800);
+  if (reply.length < 2) return err(res, 400, 'Reply cannot be empty.');
+  if (hasContactInfo(reply)) return err(res, 400, 'Keep contact details inside WorkNest.');
+  r.sellerReply = reply; r.sellerRepliedAt = now(); await persist('reviews', r);
+  res.json({ review: r });
 }));
 
 /* ---------------- notifications & dashboard ---------------- */
