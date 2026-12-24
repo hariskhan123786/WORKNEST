@@ -38,21 +38,33 @@ async function loadSaved() {
 
 /* ---------- generated artwork (CSS/SVG, no fake logos) ---------- */
 function coverSVG(gig, variant = 0) {
-  const hue = ((gig.hue || 160) + variant * 28) % 360;
+  const hue = ((gig.hue || 160) + variant * 24) % 360;
   const icon = CAT_ICONS[gig.category] || '✦';
-  const words = String(gig.title || '').replace(/^I will\s+/i, '').split(' ').slice(0, 4).join(' ');
+  const cleanTitle = String(gig.title || 'Professional service').replace(/^I will\s+/i, '');
+  const words = cleanTitle.split(' ');
+  const line1 = words.slice(0, 3).join(' '), line2 = words.slice(3, 7).join(' ');
+  const tag = (gig.tags && gig.tags[0]) || gig.category || 'Freelance';
+  const uid = `${hue}-${variant}-${Math.abs(cleanTitle.split('').reduce((a,c)=>a+c.charCodeAt(0),0))}`;
+  const shapes = {
+    'Development':'<rect x="405" y="82" width="190" height="132" rx="18" fill="rgba(255,255,255,.96)"/><rect x="405" y="82" width="190" height="34" rx="18" fill="#102a43"/><circle cx="428" cy="99" r="6" fill="#ff6b6b"/><circle cx="448" cy="99" r="6" fill="#f5b942"/><circle cx="468" cy="99" r="6" fill="#22c55e"/><text x="428" y="151" font-family="monospace" font-size="22" font-weight="700" fill="#0f766e">&lt;/&gt;</text><rect x="428" y="168" width="132" height="10" rx="5" fill="#dbeafe"/><rect x="428" y="188" width="92" height="10" rx="5" fill="#fde68a"/>',
+    'Design':'<circle cx="500" cy="150" r="78" fill="rgba(255,255,255,.94)"/><circle cx="470" cy="126" r="34" fill="#f472b6"/><circle cx="526" cy="126" r="34" fill="#60a5fa" opacity=".85"/><circle cx="500" cy="176" r="34" fill="#f5b942" opacity=".9"/><path d="M438 238 L562 238 L500 286 Z" fill="rgba(255,255,255,.9)"/>',
+    'Video & Animation':'<rect x="410" y="86" width="186" height="126" rx="20" fill="rgba(10,20,35,.88)"/><circle cx="503" cy="149" r="38" fill="#f5b942"/><path d="M492 128 L526 149 L492 170 Z" fill="#12211b"/><rect x="430" y="232" width="146" height="10" rx="5" fill="rgba(255,255,255,.65)"/><rect x="430" y="232" width="88" height="10" rx="5" fill="#f5b942"/>',
+    'Writing':'<rect x="430" y="70" width="150" height="190" rx="16" fill="rgba(255,255,255,.96)"/><rect x="456" y="104" width="98" height="13" rx="6" fill="#12211b"/><rect x="456" y="136" width="98" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="158" width="82" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="180" width="98" height="9" rx="4" fill="#f5b942"/><text x="456" y="238" font-size="34">✍️</text>',
+    'Data':'<rect x="408" y="82" width="188" height="150" rx="18" fill="rgba(255,255,255,.95)"/><rect x="438" y="170" width="24" height="38" rx="6" fill="#60a5fa"/><rect x="478" y="142" width="24" height="66" rx="6" fill="#0f766e"/><rect x="518" y="112" width="24" height="96" rx="6" fill="#f5b942"/><path d="M432 164 L490 132 L548 100" stroke="#12211b" stroke-width="7" fill="none" stroke-linecap="round"/>',
+    'Marketing':'<circle cx="500" cy="154" r="82" fill="rgba(255,255,255,.94)"/><path d="M448 176 L548 112 L528 196 L492 176 L472 210 L460 178 Z" fill="#f97316"/><circle cx="548" cy="112" r="13" fill="#0f766e"/><path d="M430 238 Q500 205 570 238" stroke="#f5b942" stroke-width="10" fill="none" stroke-linecap="round"/>'
+  };
   return `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(gig.title)}">
-    <defs><linearGradient id="g${hue}-${variant}" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="hsl(${hue},62%,30%)"/><stop offset="1" stop-color="hsl(${(hue + 45) % 360},58%,16%)"/>
-    </linearGradient></defs>
-    <rect width="640" height="400" fill="url(#g${hue}-${variant})"/>
-    <circle cx="545" cy="55" r="150" fill="hsla(${hue},80%,72%,.28)"/>
-    <circle cx="70" cy="355" r="120" fill="hsla(${(hue + 60) % 360},85%,70%,.22)"/>
-    ${[0, 1, 2, 3, 4].map(i => `<rect x="${42 + i * 26}" y="${300 - i * 16}" width="14" height="${58 + i * 16}" rx="7" fill="hsla(0,0%,100%,.20)"/>`).join('')}
-    <text x="46" y="118" font-size="64">${icon}</text>
-    <text x="46" y="196" font-family="Inter,system-ui,sans-serif" font-size="40" font-weight="800" fill="#ffffff">${esc(words)}</text>
-    <text x="46" y="238" font-family="Inter,system-ui,sans-serif" font-size="21" font-weight="600" fill="hsla(0,0%,100%,.82)">${esc(gig.category)} · WorkNest</text>
-    <rect x="46" y="262" width="118" height="7" rx="3.5" fill="#f5b942"/>
+    <defs><linearGradient id="g${uid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},68%,34%)"/><stop offset=".55" stop-color="hsl(${(hue+32)%360},62%,22%)"/><stop offset="1" stop-color="hsl(${(hue+70)%360},58%,13%)"/></linearGradient>
+    <pattern id="dots${uid}" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2" fill="rgba(255,255,255,.16)"/></pattern></defs>
+    <rect width="640" height="400" fill="url(#g${uid})"/><rect width="640" height="400" fill="url(#dots${uid})"/>
+    <circle cx="590" cy="28" r="150" fill="hsla(${hue},90%,72%,.30)"/><circle cx="42" cy="382" r="130" fill="hsla(${(hue+65)%360},90%,70%,.24)"/>
+    ${shapes[gig.category] || shapes.Development}
+    <rect x="38" y="38" width="150" height="38" rx="19" fill="rgba(255,255,255,.94)"/><text x="58" y="64" font-family="Inter,system-ui,sans-serif" font-size="17" font-weight="900" fill="#12211b">${icon} ${esc(tag).slice(0,16)}</text>
+    <text x="40" y="142" font-family="Inter,system-ui,sans-serif" font-size="43" font-weight="900" letter-spacing="-1" fill="#ffffff">${esc(line1)}</text>
+    <text x="40" y="190" font-family="Inter,system-ui,sans-serif" font-size="43" font-weight="900" letter-spacing="-1" fill="#f5b942">${esc(line2)}</text>
+    <rect x="42" y="216" width="128" height="8" rx="4" fill="#ffffff"/>
+    <text x="42" y="262" font-family="Inter,system-ui,sans-serif" font-size="21" font-weight="750" fill="rgba(255,255,255,.9)">${esc(gig.category || 'Freelance service')}</text>
+    <rect x="40" y="302" width="238" height="46" rx="23" fill="rgba(8,25,19,.72)"/><text x="62" y="332" font-family="Inter,system-ui,sans-serif" font-size="18" font-weight="850" fill="#ffffff">★ Trusted seller · Fast delivery</text>
   </svg>`;
 }
 function portfolioSVG(item, i) {
@@ -68,14 +80,14 @@ function gigCard(g) {
   return `<article class="gigCard">
     <div class="gigCover"><a href="#/gig/${g.id}">${coverSVG(g)}</a>
       <button class="saveBtn ${saved ? 'saved' : ''}" data-save="${g.id}" title="${saved ? 'Remove from saved' : 'Save gig'}">${saved ? '♥' : '♡'}</button>
-      <span class="catTag">${esc(g.category)}</span></div>
+      <span class="catTag">${esc(g.category)}</span>${g.seller&&g.seller.online?'<span class="onlineTag">● Online</span>':''}</div>
     <div class="gigBody">
       <div class="sellerLine">${avatar(g.seller)}
         <div><a href="#/seller/${g.seller ? g.seller.id : ''}"><b>${esc(g.seller ? g.seller.name : 'Seller')}</b></a>
         <small>${esc(g.seller ? g.seller.headline : '')}</small></div>
         ${g.seller && g.seller.sellerLevel ? `<span class="level">${esc(g.seller.sellerLevel)}</span>` : ''}</div>
       <a class="gigTitle" href="#/gig/${g.id}">${esc(g.title)}</a>
-      <div>${stars(g.rating, g.reviewCount)} <span class="meta" style="display:inline">· ${g.orders || 0} orders</span></div>
+      <div>${stars(g.rating, g.reviewCount)} <span class="meta" style="display:inline">· ${g.orders || 0} orders · ${g.queue||1} in queue</span></div>
       <div class="tags">${(g.tags || []).slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')}</div>
       <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(g.price)}</span></div>
         <a class="btn small ghost" href="#/gig/${g.id}">View gig</a></div>
@@ -122,7 +134,7 @@ async function renderAuth() {
       <a class="userChip" href="#/dashboard">${avatar(user, 'sm')}<span>${esc(user.name.split(' ')[0])}<small>${esc(user.role)}</small></span></a>`;
   }
   $('#mobileNav').innerHTML = `
-    <a href="#/gigs">Find services</a><a href="#/sellers">Freelancers</a><a href="#/how">How it works</a>
+    <a href="#/gigs">Find services</a><a href="#/requests">Buyer requests</a><a href="#/sellers">Freelancers</a><a href="#/how">How it works</a>
     ${user ? `<a href="#/dashboard">Dashboard</a><a href="#/orders">Orders</a><a href="#/saved">Saved gigs</a><a href="#/notifications">Notifications</a>
       ${user.role === 'seller' ? '<a href="#/create-gig">Publish a gig</a><a href="#/earnings">Earnings</a>' : ''}
       ${user.role === 'admin' ? '<a href="#/admin">Admin</a>' : ''}`
@@ -287,6 +299,7 @@ async function viewGig(id) {
             <tr><td><b>Revisions</b></td>${gig.packages.map(p => `<td>${p.revisions >= 99 ? 'Unlimited' : p.revisions}</td>`).join('')}</tr>
             <tr><td><b>Includes</b></td>${gig.packages.map(p => `<td style="text-align:left">${p.features.map(f => '✓ ' + esc(f)).join('<br>')}</td>`).join('')}</tr>
           </table></div></div>
+        <div class="panel"><h3>Frequently asked questions</h3>${(gig.faqs||[]).map(f=>`<details class="faq"><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')||'<p>No FAQs yet.</p>'}</div>
         <div class="panel"><h3>What the seller needs from you</h3><p>${esc(gig.requirements)}</p></div>
         <div class="panel"><h3>Reviews for ${esc(gig.seller.name)}</h3>
           ${reviews.length ? reviews.map(r => `<div class="review">
@@ -326,6 +339,7 @@ async function viewGig(id) {
       <div class="pkgPrice"><b>${money(p.price)}</b><span class="level">${esc(p.title)}</span></div>
       <div class="pkgMeta"><span>🕐 ${p.deliveryDays}-day delivery</span><span>↻ ${p.revisions >= 99 ? 'Unlimited' : p.revisions} revisions</span></div>
       <ul class="checkList">${p.features.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
+      ${(gig.extras||[]).length?`<div class="extras"><h4>Gig extras</h4>${gig.extras.map(x=>`<label class="extraRow"><input type="checkbox" data-extra="${esc(x.id)}" data-price="${x.price}"><span><b>${esc(x.title)}</b><small>${esc(x.description||'')}</small></span><strong>+${money(x.price)}</strong></label>`).join('')}<p class="hint" id="extrasTotal">Extras total: $0</p></div>`:''}
       ${isOwn ? `<a class="btn block" href="#/edit-gig/${gig.id}">Edit your gig</a><p class="hint">This is your gig — buyers see the order form here.</p>`
         : user && user.role === 'seller' ? `<p class="hint">You are signed in as a Seller. Ordering needs a Buyer account — <a href="#/register" style="color:var(--brand2);font-weight:800">create one</a> to hire.</p>`
         : user && user.role === 'admin' ? `<p class="hint">Admin view — ordering is disabled for admin accounts.</p>`
@@ -347,7 +361,7 @@ async function viewGig(id) {
         await api('/api/proposals', { method: 'POST', body: {
           gigId: gig.id, packageName: p.name,
           budget: Number($('#oBudget').value), deliveryDays: Number($('#oDays').value),
-          message: $('#oMsg').value.trim(),
+          message: $('#oMsg').value.trim(), extraIds:[...document.querySelectorAll('[data-extra]:checked')].map(x=>x.dataset.extra),
         } });
         toast('Order request sent! Track it in My Orders.');
         location.hash = '#/orders';
@@ -355,6 +369,7 @@ async function viewGig(id) {
     });
   }
   renderOrder();
+  document.addEventListener('change',e=>{if(e.target.matches('[data-extra]')){const total=[...document.querySelectorAll('[data-extra]:checked')].reduce((a,x)=>a+Number(x.dataset.price||0),0);const el=$('#extrasTotal');if(el)el.textContent='Extras total: '+money(total);}});
 }
 
 /* ---------- seller profile ---------- */
@@ -398,6 +413,27 @@ async function viewSeller(id) {
       </div>
     </div>
   </div></section>`;
+}
+
+async function viewRequests(){
+  const {requests}=await api('/api/requests');
+  app.innerHTML=`<section class="section"><div class="wrap"><p class="eyebrow">Buyer requests</p><h2>Post a brief, get custom offers</h2>
+  <p class="lead" style="margin-bottom:26px">Buyers describe the work once. Sellers reply with a custom price, delivery time and plan — just like Fiverr briefs.</p>
+  ${user&&user.role==='buyer'?`<form class="panel" id="requestForm" style="margin:0 0 26px"><h3>Post a new request</h3>
+    <label>Title</label><input id="rTitle" placeholder="Need a landing page for my SaaS product" required>
+    <div class="formRow"><div><label>Category</label><select id="rCat">${CATEGORIES.map(c=>`<option>${c}</option>`).join('')}</select></div>
+    <div><label>Budget (USD)</label><input id="rBudget" type="number" min="5" value="250" required></div></div>
+    <label>Delivery days</label><input id="rDays" type="number" min="1" max="90" value="7" required>
+    <label>Description</label><textarea id="rDesc" placeholder="Goals, references, must-have features and deadline…" required></textarea>
+    <div id="requestError"></div><button class="btn" style="margin-top:18px">Publish request</button></form>`
+    :`<div class="panel" style="margin:0 0 26px"><h3>${user?'Sellers can send custom offers below':'Join as a Buyer to post a brief'}</h3><p>${user?'Open a request and explain your plan, price and delivery time.':'Create a Buyer account, post your brief, and compare seller offers.'}</p>${user?'':'<a class="btn" href="#/register">Join as Buyer</a>'}</div>`}
+  <div class="list">${requests.length?requests.map(r=>`<article class="rowCard"><div class="top"><div><span class="level">${esc(r.category)}</span><h3 style="margin-top:10px">${esc(r.title)}</h3><p>${esc(r.description)}</p><div class="meta"><span>Buyer: <b>${esc(r.buyer?r.buyer.name:'Buyer')}</b></span><span>Budget <b>${money(r.budget)}</b></span><span>${r.deliveryDays} days</span><span>${r.offers} offer${r.offers===1?'':'s'}</span></div></div>${statusPill(r.status)}</div>
+    ${user&&user.role==='seller'?`<form class="offerForm" data-request="${r.id}"><div class="formRow"><div><label>Your price</label><input name="price" type="number" min="5" value="${r.budget}"></div><div><label>Delivery days</label><input name="days" type="number" min="1" max="90" value="${r.deliveryDays}"></div></div><label>Custom offer</label><textarea name="message" placeholder="I can deliver this by… My process is… Relevant samples: …"></textarea><button class="btn small" style="margin-top:14px">Send custom offer</button></form>`:''}
+    ${user&&user.role==='buyer'&&r.buyerId===user.id?`<div class="actions"><button class="btn small ghost" data-offers="${r.id}">View offers</button></div><div id="offers-${r.id}"></div>`:''}
+  </article>`).join(''):emptyState('No open requests','Buyer briefs will appear here.')}</div></div></section>`;
+  const form=$('#requestForm'); if(form) form.onsubmit=async e=>{e.preventDefault();try{await api('/api/requests',{method:'POST',body:{title:$('#rTitle').value,category:$('#rCat').value,budget:Number($('#rBudget').value),deliveryDays:Number($('#rDays').value),description:$('#rDesc').value}});toast('Request published. Sellers can now send offers.');router();}catch(err){$('#requestError').innerHTML=`<div class="errorBox">${esc(err.message)}</div>`;}};
+  document.querySelectorAll('.offerForm').forEach(f=>f.onsubmit=async e=>{e.preventDefault();try{await api('/api/requests/'+f.dataset.request+'/offers',{method:'POST',body:{price:Number(f.price.value),deliveryDays:Number(f.days.value),message:f.message.value}});toast('Custom offer sent to buyer.');router();}catch(err){toast(err.message);}});
+  document.querySelectorAll('[data-offers]').forEach(b=>b.onclick=async()=>{const d=await api('/api/requests/'+b.dataset.offers+'/offers');$('#offers-'+b.dataset.offers).innerHTML=d.offers.length?d.offers.map(o=>`<div class="note"><b>${esc(o.seller?o.seller.name:'Seller')}</b> · ${money(o.price)} · ${o.deliveryDays} days<br>${esc(o.message)}</div>`).join(''):'<p class="hint">No offers yet.</p>';});
 }
 
 /* ---------- how it works ---------- */
@@ -1142,6 +1178,7 @@ async function router() {
     if (seg[0] === 'gig') return await viewGig(seg[1]);
     if (seg[0] === 'sellers') return await viewSellers(params);
     if (seg[0] === 'seller') return await viewSeller(seg[1]);
+    if (seg[0] === 'requests') return await viewRequests();
     if (seg[0] === 'how') return viewHow();
     if (seg[0] === 'login') return viewLogin();
     if (seg[0] === 'register') return viewRegister();

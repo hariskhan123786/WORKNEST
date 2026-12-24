@@ -12,7 +12,7 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
-const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites'];
+const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites', 'requests', 'offers'];
 let db = Object.fromEntries(COLLECTIONS.map(c => [c, []]));
 let dbMode = 'memory';
 let pool = null;
@@ -49,7 +49,7 @@ function seed() {
     const u = Object.assign({
       id: id(), name, email, role, status: 'active', headline: '', bio: '', skills: [],
       languages: ['English', 'Urdu'], location: '', responseTime: 'within a day',
-      sellerLevel: role === 'seller' ? 'New Seller' : '', portfolio: [],
+      sellerLevel: role === 'seller' ? 'New Seller' : '', portfolio: [], online: role === 'seller', lastActiveAt: now(), completionRate: role === 'seller' ? 98 : 0, onTimeRate: role === 'seller' ? 97 : 0, repeatClients: role === 'seller' ? 12 : 0,
       avatarHue: Math.floor(Math.random() * 360),
       password: hashPassword(crypto.randomBytes(24).toString('hex')),
       createdAt: new Date(Date.now() - Math.floor(Math.random() * 400 + 60) * 864e5).toISOString(),
@@ -64,7 +64,10 @@ function seed() {
     mkUser('Zainab Tariq', 'zainab@worknest.local', 'seller', { headline: 'SEO Content Writer & Copywriter', location: 'Faisalabad, Pakistan', responseTime: 'within a few hours', sellerLevel: 'Level 2', skills: ['SEO Writing', 'Blog Writing', 'Copywriting', 'Email Copy'], bio: 'SEO articles and website copy that rank and read like a human wrote them. Research-backed, keyword-targeted and delivered on time.', portfolio: [{ title: 'SaaS Blog Series', category: 'Writing' }, { title: 'Product Landing Copy', category: 'Writing' }] }),
     mkUser('Hassan Raza', 'hassan@worknest.local', 'seller', { headline: 'Video Editor & Motion Designer', location: 'Rawalpindi, Pakistan', responseTime: 'within an hour', sellerLevel: 'Level 1', skills: ['Video Editing', 'Motion Graphics', 'Shorts & Reels', 'Captions'], bio: 'Scroll-stopping short-form edits and motion graphics for creators and brands. Fast turnaround, captions and hooks included.', portfolio: [{ title: 'Creator Shorts Package', category: 'Video & Animation' }, { title: 'Product Promo Animation', category: 'Video & Animation' }] }),
   ];
-  mkUser('Demo Buyer', 'buyer@worknest.local', 'buyer', { headline: 'Startup Founder', location: 'Dubai, UAE', languages: ['English'], bio: 'Hiring talented freelancers for product work.' });
+  const buyers=[mkUser('Demo Buyer', 'buyer@worknest.local', 'buyer', { headline: 'Startup Founder', location: 'Dubai, UAE', languages: ['English'], bio: 'Hiring talented freelancers for product work.' }),
+ mkUser('Ahmed Sheikh','ahmed@worknest.local','buyer',{headline:'E-commerce Manager',location:'Karachi, Pakistan'}),
+ mkUser('Maria Lopez','maria@worknest.local','buyer',{headline:'Marketing Lead',location:'Madrid, Spain',languages:['English','Spanish']}),
+ mkUser('TechNest Team','team@technest.local','buyer',{headline:'Product Team',location:'Remote',languages:['English']})];
   const pkgs = (b, s, p, feat) => ([
     { name: 'Basic', title: 'Starter', price: b, deliveryDays: 3, revisions: 2, features: feat[0] },
     { name: 'Standard', title: 'Growth', price: s, deliveryDays: 5, revisions: 4, features: feat[1] },
@@ -89,6 +92,9 @@ function seed() {
     db.gigs.push({ id: id(), title, category, description, tags, ownerId: owner.id,
       packages: pkgs(b, s, p, F), price: b, status: 'approved',
       requirements: 'Please share your goals, any reference links, brand assets (logo/colours) and your deadline.',
+      extras:[{id:'extra-fast',title:'Extra-fast delivery',description:'Priority queue and delivery 40% faster',price:Math.max(20,Math.round(b*.25)),extraDays:-1},{id:'extra-source',title:'Source files + handover',description:'Organised source files, notes and a handover call',price:Math.max(15,Math.round(b*.18)),extraDays:0},{id:'extra-support',title:'30 days priority support',description:'Fast fixes and guidance after delivery',price:Math.max(25,Math.round(b*.3)),extraDays:0}],
+      faqs:[{q:'What do you need to start?',a:'Your goals, references, brand assets and deadline. I confirm scope before work begins.'},{q:'Can you match my brand style?',a:'Yes. Share your logo, colours and examples and the delivery will follow them.'},{q:'What if I need changes?',a:'Each package includes revisions, and milestone revisions keep feedback clear and tracked.'}],
+      queue:(i%4)+1, impressions:1200+i*640, clicks:90+i*41,
       hue: (i * 47 + 150) % 360, orders: 12 + i * 7, views: 400 + i * 230,
       createdAt: new Date(Date.now() - (i * 9 + 5) * 864e5).toISOString() });
   });
@@ -101,6 +107,9 @@ function seed() {
     [sellers[4], 5, 'Articles ranked within weeks and read naturally. A rare combination.'],
     [sellers[5], 5, 'Edits are fast, captions perfect, and views doubled on our channel.'],
   ];
+  [['Need a landing page for a new SaaS product','Development',450,7,buyers[0]],['Logo refresh and social media kit for cafe','Design',180,5,buyers[1]],['SEO articles for a fintech blog','Writing',240,10,buyers[2]]].forEach(([title,category,budget,days,buyer],i)=>{
+    db.requests.push({id:id(),buyerId:buyer.id,title,category,description:'Looking for an experienced freelancer. Please share relevant samples, your process and earliest start date.',budget,deliveryDays:days,status:'open',createdAt:new Date(Date.now()-(i+1)*864e5).toISOString()});
+  });
   reviewSeed.forEach(([seller, rating, comment], i) => {
     db.reviews.push({ id: id(), contractId: 'seed-' + i,
       gigId: (db.gigs.find(g => g.ownerId === seller.id) || {}).id || '',
@@ -124,6 +133,18 @@ async function loadFromPg() {
     const { rows } = await pool.query(`SELECT data FROM worknest_${c} ORDER BY created_at ASC`);
     db[c] = rows.map(r => r.data);
   }
+}
+async function backfillMarketplaceFields(){
+  let changed=[];
+  for(const u of db.users){ let dirty=false;
+    for(const [k,v] of Object.entries({online:u.role==='seller',lastActiveAt:now(),completionRate:u.role==='seller'?98:0,onTimeRate:u.role==='seller'?97:0,repeatClients:u.role==='seller'?12:0,portfolio:[],languages:['English']})) if(u[k]==null){u[k]=v;dirty=true;}
+    if(dirty) changed.push(['users',u]); }
+  for(const g of db.gigs){ let dirty=false;
+    if(!Array.isArray(g.extras)||!g.extras.length){g.extras=[{id:'extra-fast',title:'Extra-fast delivery',description:'Priority queue and faster delivery',price:Math.max(20,Math.round((g.price||100)*.25)),extraDays:-1},{id:'extra-support',title:'30 days priority support',description:'Fast fixes and guidance after delivery',price:Math.max(25,Math.round((g.price||100)*.3)),extraDays:0}];dirty=true;}
+    if(!Array.isArray(g.faqs)||!g.faqs.length){g.faqs=[{q:'What do you need to start?',a:'Your goals, references, brand assets and deadline.'},{q:'What if I need changes?',a:'Your package includes revisions and milestone feedback.'}];dirty=true;}
+    for(const [k,v] of Object.entries({queue:1,impressions:1000,clicks:80,orders:0,views:0})) if(g[k]==null){g[k]=v;dirty=true;}
+    if(dirty) changed.push(['gigs',g]); }
+  for(const [c,r] of changed) await persist(c,r);
 }
 let initPromise = null;
 function init() {
@@ -149,6 +170,7 @@ function init() {
         if (!db.users.length) seed();
       }
     } else if (!db.users.length) seed();
+    await backfillMarketplaceFields();
     if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
       const email = process.env.ADMIN_EMAIL.toLowerCase();
       let admin = db.users.find(u => u.email === email);
@@ -210,7 +232,7 @@ const wrap = fn => (req, res) => Promise.resolve(fn(req, res)).catch(e => { cons
 /* ---------------- health / discovery ---------------- */
 app.get('/api/health', (req, res) => res.json({
   ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres',
-  counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length },
+  counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length },
   time: now(),
 }));
 app.get('/api/categories', (req, res) => res.json(CATEGORIES.map(name => ({
@@ -322,7 +344,9 @@ function validateGig(body) {
     return { error: 'Package prices should increase from Basic to Premium.' };
   return { value: { title, category, description, packages, price: packages[0].price,
     tags: (Array.isArray(body.tags) ? body.tags : []).map(t => clean(t, 30)).filter(Boolean).slice(0, 8),
-    requirements: clean(body.requirements, 1000) || 'Please share your goals, reference links and deadline.' } };
+    requirements: clean(body.requirements, 1000) || 'Please share your goals, reference links and deadline.',
+    extras:(Array.isArray(body.extras)?body.extras:[]).slice(0,6).map((x,i)=>({id:clean(x.id,40)||'extra-'+i,title:clean(x.title,80),description:clean(x.description,180),price:num(x.price,5,100000)||0,extraDays:Math.round(num(x.extraDays,-7,30)||0)})).filter(x=>x.title&&x.price),
+    faqs:(Array.isArray(body.faqs)?body.faqs:[]).slice(0,8).map(x=>({q:clean(x.q,160),a:clean(x.a,600)})).filter(x=>x.q&&x.a) } };
 }
 app.post('/api/gigs', auth, requireRole('seller'), wrap(async (req, res) => {
   const { value, error } = validateGig(req.body || {});
@@ -370,6 +394,31 @@ app.post('/api/favorites/:gigId', auth, wrap(async (req, res) => {
   res.json({ saved: true });
 }));
 
+/* ---------------- buyer requests & custom offers ---------------- */
+app.get('/api/requests', (req,res)=>res.json({requests:db.requests.filter(r=>r.status==='open').slice().reverse().map(r=>({...r,buyer:publicUser(byId('users',r.buyerId)),offers:db.offers.filter(o=>o.requestId===r.id).length}))}));
+app.post('/api/requests', auth, requireRole('buyer'), wrap(async(req,res)=>{
+  const title=clean(req.body.title,140),category=clean(req.body.category,60),description=clean(req.body.description,2000);
+  const budget=num(req.body.budget,5,100000),deliveryDays=Math.round(num(req.body.deliveryDays,1,90)||7);
+  if(title.length<12||!CATEGORIES.includes(category)||description.length<30||budget==null) return err(res,400,'Request needs a clear title, category, description and budget.');
+  const r={id:id(),buyerId:req.user.id,title,category,description,budget,deliveryDays,status:'open',createdAt:now()};
+  db.requests.push(r);await persist('requests',r);res.status(201).json({request:r});
+}));
+app.post('/api/requests/:id/offers', auth, requireRole('seller'), wrap(async(req,res)=>{
+  const r=byId('requests',req.params.id); if(!r||r.status!=='open') return err(res,404,'Request not found or closed.');
+  const gig=db.gigs.find(g=>g.ownerId===req.user.id&&g.status==='approved'&&g.category===r.category)||db.gigs.find(g=>g.ownerId===req.user.id&&g.status==='approved');
+  if(!gig) return err(res,409,'Publish an approved gig before sending custom offers.');
+  const message=clean(req.body.message,1500),price=num(req.body.price,5,100000)??r.budget,deliveryDays=Math.round(num(req.body.deliveryDays,1,90)||r.deliveryDays);
+  if(message.length<20) return err(res,400,'Explain your custom offer in at least 20 characters.');
+  const o={id:id(),requestId:r.id,sellerId:req.user.id,gigId:gig.id,message,price,deliveryDays,status:'pending',createdAt:now()};
+  db.offers.push(o);await persist('offers',o);await notify(r.buyerId,`Custom offer from ${req.user.name} for "${r.title}" ($${price})`,'#/requests');
+  res.status(201).json({offer:o});
+}));
+app.get('/api/requests/:id/offers', auth, (req,res)=>{
+  const r=byId('requests',req.params.id); if(!r) return err(res,404,'Request not found.');
+  const list=db.offers.filter(o=>o.requestId===r.id&&(r.buyerId===req.user.id||o.sellerId===req.user.id)).map(o=>({...o,seller:publicUser(byId('users',o.sellerId))}));
+  res.json({offers:list});
+});
+
 /* ---------------- proposals & contracts ---------------- */
 app.post('/api/proposals', auth, requireRole('buyer'), wrap(async (req, res) => {
   const g = byId('gigs', clean(req.body.gigId, 80));
@@ -377,9 +426,11 @@ app.post('/api/proposals', auth, requireRole('buyer'), wrap(async (req, res) => 
   const pkg = g.packages.find(p => p.name === clean(req.body.packageName, 20)) || g.packages[0];
   const message = clean(req.body.message, 2000);
   if (message.length < 20) return err(res, 400, 'Tell the seller about your project (at least 20 characters).');
-  const budget = num(req.body.budget, 5, 100000) ?? pkg.price;
+  const chosenExtras=(Array.isArray(req.body.extraIds)?req.body.extraIds:[]).map(xid=>(g.extras||[]).find(x=>x.id===xid)).filter(Boolean);
+  const extrasTotal=chosenExtras.reduce((a,x)=>a+x.price,0);
+  const budget = (num(req.body.budget, 5, 100000) ?? pkg.price) + extrasTotal;
   const p = { id: id(), gigId: g.id, gigTitle: g.title, buyerId: req.user.id, sellerId: g.ownerId,
-    packageName: pkg.name, budget, deliveryDays: Math.round(num(req.body.deliveryDays, 1, 90) ?? pkg.deliveryDays),
+    packageName: pkg.name, extras: chosenExtras, extrasTotal, budget, deliveryDays: Math.round(num(req.body.deliveryDays, 1, 90) ?? pkg.deliveryDays),
     message, status: 'pending', createdAt: now() };
   db.proposals.push(p); await persist('proposals', p);
   await notify(g.ownerId, `New order request from ${req.user.name}: "${g.title}" ($${budget})`, '#/dashboard');

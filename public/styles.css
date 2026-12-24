@@ -277,3 +277,8 @@ table.data th{background:#f7f5ee;font-size:12.5px;text-transform:uppercase;lette
   .footer{grid-template-columns:1fr}
   .userChip span{display:none}
 }
+
+.onlineTag{position:absolute;left:12px;top:12px;background:#dcf5e6;color:#067647;font-size:12px;font-weight:900;padding:5px 10px;border-radius:999px}
+.faq{border-bottom:1px solid #f0ede2;padding:14px 0}.faq summary{cursor:pointer;font-weight:850}.faq p{margin:10px 0 0}
+.extras{border-top:1px solid #f0ede2;margin-top:16px;padding-top:8px}.extras h4{margin:12px 0}.extraRow{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;cursor:pointer}.extraRow input{width:auto}.extraRow span{flex:1}.extraRow small{display:block;color:var(--muted);margin-top:3px}.extraRow strong{color:var(--brand2)}
+.offerForm{border-top:1px solid #f0ede2;margin-top:18px;padding-top:4px}

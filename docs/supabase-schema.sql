@@ -53,6 +53,13 @@ create table if not exists worknest_favorites (
   created_at timestamptz default now()
 );
 
+create table if not exists worknest_requests (
+  id text primary key, data jsonb not null, created_at timestamptz default now()
+);
+create table if not exists worknest_offers (
+  id text primary key, data jsonb not null, created_at timestamptz default now()
+);
+
 -- Helpful expression indexes (optional)
 create index if not exists idx_worknest_users_email on worknest_users ((data->>'email'));
 create index if not exists idx_worknest_users_role on worknest_users ((data->>'role'));
@@ -61,6 +68,8 @@ create index if not exists idx_worknest_gigs_status on worknest_gigs ((data->>'s
 create index if not exists idx_worknest_contracts_buyer on worknest_contracts ((data->>'buyerId'));
 create index if not exists idx_worknest_contracts_seller on worknest_contracts ((data->>'sellerId'));
 create index if not exists idx_worknest_milestones_contract on worknest_milestones ((data->>'contractId'));
+create index if not exists idx_worknest_requests_status on worknest_requests ((data->>'status'));
+create index if not exists idx_worknest_offers_request on worknest_offers ((data->>'requestId'));
 
 -- Setup steps for permanent storage:
 -- 1. Create a free project at https://supabase.com

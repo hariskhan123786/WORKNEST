@@ -42,6 +42,13 @@ dashboard.
 - Auth: scrypt password hashing + HMAC-signed tokens, role-based API routes,
   suspended accounts blocked, input validation and clear error states
 
+## Fiverr-style marketplace features
+
+- Professional generated gig thumbnails with category artwork, tags and trust badges
+- Gig extras, FAQs, queue count, online seller badge and seller quality metrics
+- Buyer requests / briefs with seller custom offers
+- Seeded sellers, buyers, gigs, reviews and open buyer requests on first database boot
+
 ## Tech stack
 
 - Frontend: HTML5, CSS3, vanilla JavaScript SPA (hash routing, no build step)
