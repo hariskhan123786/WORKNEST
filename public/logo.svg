@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="WorkNest logo">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f766e"/><stop offset=".55" stop-color="#0b3d2e"/><stop offset="1" stop-color="#06251c"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffd166"/><stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="88" height="88" rx="24" fill="url(#g)"/>
+  <rect x="4" y="4" width="88" height="88" rx="24" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="2"/>
+  <!-- nest arcs -->
+  <path d="M18 63c8 10 18 15 30 15s22-5 30-15" fill="none" stroke="url(#gold)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M25 72c6 5 14 8 23 8s17-3 23-8" fill="none" stroke="#7dd3c8" stroke-width="5" stroke-linecap="round" opacity=".9"/>
+  <!-- W -->
+  <path d="M20 24l9 34 8-22 8 22 9-34h-8l-4 17-5-13h-6l-5 13-4-17z" transform="translate(2,-2)" fill="#fff"/>
+  <circle cx="74" cy="24" r="6" fill="url(#gold)"/>
+</svg>

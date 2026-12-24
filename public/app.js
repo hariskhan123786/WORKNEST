@@ -152,10 +152,11 @@ async function viewHome() {
   app.innerHTML = `
   <section class="hero"><div class="heroGrid">
     <div>
-      <p class="eyebrow">Freelancing marketplace</p>
+      <p class="eyebrow"><span class="liveDot"></span> Freelancing marketplace · Buyers & sellers</p>
       <h1>Hire talent.<br>Build <span class="hl">anything.</span></h1>
       <p class="lead">Buyers hire sellers through clear gigs and packages — proposals become contracts, work is tracked in milestones, and payment releases when you approve.</p>
       <form class="searchBar" id="heroSearch"><input id="heroQ" placeholder="Try “React website”, “logo”, “SEO articles”…"><button class="btn" type="submit">Search</button></form>
+      <div class="trustRow"><span>✓ Milestone tracking</span><span>✓ Verified reviews</span><span>✓ Secure contracts</span></div>
       <div class="popular"><span>Popular:</span>${['React', 'Logo', 'Flutter', 'SEO', 'Video'].map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${t}</a>`).join('')}</div>
       <div class="heroStats">
         <div><b>${health.counts.gigs}</b><span>Live gigs</span></div>
@@ -179,6 +180,16 @@ async function viewHome() {
     <div class="catGrid">${cats.map(c => `<a class="catCard" href="#/gigs?category=${encodeURIComponent(c.name)}">
       <div class="catIcon" style="background:${CAT_COLORS[c.name] || '#eef7f2'}">${CAT_ICONS[c.name] || '✦'}</div>
       <b>${esc(c.name)}</b><p>${c.gigs} gig${c.gigs === 1 ? '' : 's'} available</p></a>`).join('')}</div>
+  </div></section>
+  <section class="section stepsSection"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">How WorkNest works</p><h2>From brief to done, in four clear steps</h2></div><a class="btn ghost" href="#/how">Full guide →</a></div>
+    <div class="stepsGrid">
+      <article class="stepCard"><b>01</b><span class="stepIco">⌕</span><h3>Find a gig</h3><p>Search services, compare packages, ratings, delivery time and seller level.</p></article>
+      <article class="stepCard"><b>02</b><span class="stepIco">✎</span><h3>Send a proposal</h3><p>Share your project, budget and requirements. Chat before you commit.</p></article>
+      <article class="stepCard"><b>03</b><span class="stepIco">▦</span><h3>Track milestones</h3><p>Accepted proposals become contracts split into clear, trackable milestones.</p></article>
+      <article class="stepCard"><b>04</b><span class="stepIco">★</span><h3>Approve & review</h3><p>Approve delivered work, release the milestone and leave a verified review.</p></article>
+    </div>
+    <div class="whyStrip"><div><strong>For buyers</strong><span>Clear packages, no surprise pricing, progress you can see.</span></div><div><strong>For sellers</strong><span>Publish gigs, send custom offers and build your reputation.</span></div><a class="btn accent" href="#/register">Create free account</a></div>
   </div></section>
   <section class="section alt"><div class="wrap">
     <div class="headRow"><div><p class="eyebrow">Featured</p><h2>Popular gigs right now</h2></div><a class="btn ghost" href="#/gigs">See all →</a></div>
@@ -1209,3 +1220,12 @@ window.addEventListener('hashchange', router);
   renderAuth();
   router();
 })();
+
+/* reveal-on-scroll + mobile nav active state */
+const revealIO = ('IntersectionObserver' in window) ? new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');revealIO.unobserve(e.target)}}),{threshold:.08}) : null;
+function enhancePage(){
+  document.querySelectorAll('.section,.hero,.gigCard,.sellerCard,.catCard,.stepCard,.rowCard,.panel,.statCard').forEach((el,i)=>{el.classList.add('reveal');el.style.transitionDelay=Math.min(i%6,5)*45+'ms'; if(revealIO) revealIO.observe(el); else el.classList.add('in');});
+  const h=location.hash||'#/';
+  document.querySelectorAll('.bottomNav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')===h || (h.startsWith('#/gig')&&a.getAttribute('href')==='#/gigs')));
+}
+new MutationObserver(()=>enhancePage()).observe(app,{childList:true});

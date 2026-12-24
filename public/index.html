@@ -2,15 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d2e">
+<meta property="og:title" content="WorkNest — Hire Freelancers, Publish Gigs, Get Work Done">
+<meta property="og:description" content="Buyers hire sellers through gigs, proposals, contracts and milestones.">
+<meta property="og:image" content="/logo.svg">
 <title>WorkNest — Hire Freelancers, Publish Gigs, Get Work Done</title>
 <meta name="description" content="WorkNest is a freelancing marketplace: buyers hire sellers through gigs, proposals, contracts and milestones with reviews and chat.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b3d2e'/%3E%3Cpath d='M14 18l8 28 6-18 6 18 8-28h-7l-4 15-4-12h-4l-4 12-4-15z' fill='%23f5b942'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <header class="topbar">
-  <a class="logo" href="#/"><span class="logoMark">W</span><span>Work<em>Nest</em></span></a>
+  <a class="logo" href="#/"><img class="logoImg" src="/logo.svg" alt="WorkNest logo" width="40" height="40"><span>Work<em>Nest</em></span></a>
   <nav class="mainNav">
     <a href="#/gigs">Find services</a>
     <a href="#/requests">Buyer requests</a>
@@ -24,13 +28,16 @@
 <main id="app" class="app"><div class="loading">Loading WorkNest…</div></main>
 <footer class="footer">
   <div>
-    <a class="logo light" href="#/"><span class="logoMark">W</span><span>Work<em>Nest</em></span></a>
+    <a class="logo light" href="#/"><img class="logoImg" src="/logo.svg" alt="WorkNest logo" width="40" height="40"><span>Work<em>Nest</em></span></a>
     <p>The freelancing marketplace where buyers hire sellers through gigs, proposals, contracts and milestones.</p>
   </div>
   <div><h4>Marketplace</h4><a href="#/gigs">Browse gigs</a><a href="#/requests">Buyer requests</a><a href="#/sellers">Top freelancers</a><a href="#/how">How it works</a></div>
   <div><h4>For sellers</h4><a href="#/register">Become a seller</a><a href="#/create-gig">Publish a gig</a><a href="#/earnings">Earnings</a></div>
   <div><h4>For buyers</h4><a href="#/register">Join as buyer</a><a href="#/orders">My orders</a><a href="#/saved">Saved gigs</a></div>
 </footer>
+<nav class="bottomNav" aria-label="Mobile navigation">
+  <a href="#/"><span>⌂</span>Home</a><a href="#/gigs"><span>⌕</span>Gigs</a><a href="#/requests"><span>✎</span>Requests</a><a href="#/sellers"><span>◉</span>Sellers</a><a href="#/dashboard"><span>▦</span>Dashboard</a>
+</nav>
 <div id="toast" role="status"></div>
 <script src="/app.js"></script>
 </body>
