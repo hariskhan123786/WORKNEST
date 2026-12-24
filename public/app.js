@@ -7,7 +7,40 @@ let refreshToken = localStorage.getItem('wn_refresh') || '';
 let user = JSON.parse(localStorage.getItem('wn_user') || 'null');
 let savedIds = new Set();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
-const CAT_ICONS = { 'Development': '💻', 'Design': '🎨', 'Writing': '✍️', 'Marketing': '📣', 'Data': '📊', 'Video & Animation': '🎬', 'Business': '💼', 'Music & Audio': '🎵' };
+/* ---------- professional SVG icon system (no emojis) ---------- */
+const ICON_PATHS = {
+  code:'<path d="m8 6-6 6 6 6M16 6l6 6-6 6"/>',
+  palette:'<circle cx="12" cy="12" r="9"/><circle cx="8.5" cy="10" r="1" fill="currentColor"/><circle cx="12" cy="7.5" r="1" fill="currentColor"/><circle cx="15.5" cy="10" r="1" fill="currentColor"/><path d="M12 21c4 0 9-2.5 9-7"/>',
+  pen:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  megaphone:'<path d="m3 11 14-5v12L3 13v-2Z"/><path d="M7 13v5a2 2 0 0 0 4 0v-3.5"/>',
+  chart:'<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
+  video:'<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>',
+  briefcase:'<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M9 8V6a3 3 0 0 1 6 0v2M3 13h18"/>',
+  music:'<path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/>',
+  bell:'<path d="M18 9a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  heart:'<path d="M12 20.5C7 16.5 3 13.3 3 9.3A4.8 4.8 0 0 1 12 6a4.8 4.8 0 0 1 9 3.3c0 4-4 7.2-9 11.2Z"/>',
+  pin:'<path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  home:'<path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/>',
+  box:'<path d="M12 3 3 8v8l9 5 9-5V8l-9-5Z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
+  wallet:'<path d="M3 7a2 2 0 0 1 2-2h13v3"/><path d="M3 7v11a2 2 0 0 0 2 2h16v-9H6a3 3 0 0 1-3-3Z"/><circle cx="16.5" cy="15.5" r="1" fill="currentColor"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/>',
+  shield:'<path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>',
+  message:'<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5Z"/>',
+  cart:'<circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/><path d="M3 3h2l2.5 12h10L20 7H6"/>',
+  rocket:'<path d="M12 15c5-4 7-9 7-12-3 0-8 2-12 7l-3 7 7-3 1 1Z"/><path d="M9 12 4.5 10.5C6 7 9 4.5 12 3M12 15l1.5 4.5C17 18 19.5 15 21 12"/><circle cx="14.5" cy="9.5" r="1.5"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  layers:'<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
+  check:'<path d="m4 12.5 5 5L20 6.5"/>',
+  star:'<path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8L12 3Z"/>',
+  file:'<path d="M6 2h8l5 5v15H6Z"/><path d="M14 2v5h5"/>',
+  zap:'<path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5 6.5-5s5.5 1.5 6.5 5M16 5a3.5 3.5 0 0 1 0 7M17.5 15.5c2 .7 3.5 2.2 4 4.5"/>',
+  lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+};
+const icon = (name, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ICON_PATHS.star}</svg>`;
+const CAT_ICON_NAMES = { 'Development':'code','Design':'palette','Writing':'pen','Marketing':'megaphone','Data':'chart','Video & Animation':'video','Business':'briefcase','Music & Audio':'music' };
 const CAT_COLORS = { 'Development': '#dbeafe', 'Design': '#fde7f3', 'Writing': '#fef3c7', 'Marketing': '#ffe4d6', 'Data': '#d9f5e3', 'Video & Animation': '#e6e0ff', 'Business': '#e2e8f0', 'Music & Audio': '#ffe0e6' };
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -79,7 +112,7 @@ async function loadSaved() {
 function coverSVG(gig, variant = 0) {
   variant = variant || gig.coverStyle || 0;
   const hue = ((gig.hue == null ? 160 : gig.hue) + variant * 24) % 360;
-  const icon = CAT_ICONS[gig.category] || '✦';
+  const icon = (gig.category || 'W').charAt(0);
   const cleanTitle = String(gig.title || 'Professional service').replace(/^I will\s+/i, '');
   const words = cleanTitle.split(' ');
   const lines = []; let cur = '';
@@ -97,7 +130,7 @@ function coverSVG(gig, variant = 0) {
     'Development':'<rect x="405" y="82" width="190" height="132" rx="18" fill="rgba(255,255,255,.96)"/><rect x="405" y="82" width="190" height="34" rx="18" fill="#102a43"/><circle cx="428" cy="99" r="6" fill="#ff6b6b"/><circle cx="448" cy="99" r="6" fill="#f5b942"/><circle cx="468" cy="99" r="6" fill="#22c55e"/><text x="428" y="151" font-family="monospace" font-size="22" font-weight="700" fill="#0f766e">&lt;/&gt;</text><rect x="428" y="168" width="132" height="10" rx="5" fill="#dbeafe"/><rect x="428" y="188" width="92" height="10" rx="5" fill="#fde68a"/>',
     'Design':'<circle cx="500" cy="150" r="78" fill="rgba(255,255,255,.94)"/><circle cx="470" cy="126" r="34" fill="#f472b6"/><circle cx="526" cy="126" r="34" fill="#60a5fa" opacity=".85"/><circle cx="500" cy="176" r="34" fill="#f5b942" opacity=".9"/><path d="M438 238 L562 238 L500 286 Z" fill="rgba(255,255,255,.9)"/>',
     'Video & Animation':'<rect x="410" y="86" width="186" height="126" rx="20" fill="rgba(10,20,35,.88)"/><circle cx="503" cy="149" r="38" fill="#f5b942"/><path d="M492 128 L526 149 L492 170 Z" fill="#12211b"/><rect x="430" y="232" width="146" height="10" rx="5" fill="rgba(255,255,255,.65)"/><rect x="430" y="232" width="88" height="10" rx="5" fill="#f5b942"/>',
-    'Writing':'<rect x="430" y="70" width="150" height="190" rx="16" fill="rgba(255,255,255,.96)"/><rect x="456" y="104" width="98" height="13" rx="6" fill="#12211b"/><rect x="456" y="136" width="98" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="158" width="82" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="180" width="98" height="9" rx="4" fill="#f5b942"/><text x="456" y="238" font-size="34">✍️</text>',
+    'Writing':'<rect x="430" y="70" width="150" height="190" rx="16" fill="rgba(255,255,255,.96)"/><rect x="456" y="104" width="98" height="13" rx="6" fill="#12211b"/><rect x="456" y="136" width="98" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="158" width="82" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="180" width="98" height="9" rx="4" fill="#f5b942"/><path d="M470 222l28-28 12 12-28 28-16 4 4-16Z" fill="#0f766e"/>',
     'Data':'<rect x="408" y="82" width="188" height="150" rx="18" fill="rgba(255,255,255,.95)"/><rect x="438" y="170" width="24" height="38" rx="6" fill="#60a5fa"/><rect x="478" y="142" width="24" height="66" rx="6" fill="#0f766e"/><rect x="518" y="112" width="24" height="96" rx="6" fill="#f5b942"/><path d="M432 164 L490 132 L548 100" stroke="#12211b" stroke-width="7" fill="none" stroke-linecap="round"/>',
     'Marketing':'<circle cx="500" cy="154" r="82" fill="rgba(255,255,255,.94)"/><path d="M448 176 L548 112 L528 196 L492 176 L472 210 L460 178 Z" fill="#f97316"/><circle cx="548" cy="112" r="13" fill="#0f766e"/><path d="M430 238 Q500 205 570 238" stroke="#f5b942" stroke-width="10" fill="none" stroke-linecap="round"/>'
   };
@@ -126,7 +159,7 @@ function gigCard(g) {
   const saved = savedIds.has(g.id);
   return `<article class="gigCard">
     <div class="gigCover"><a href="#/gig/${g.id}">${coverSVG(g)}</a>
-      <button class="saveBtn ${saved ? 'saved' : ''}" data-save="${g.id}" aria-label="${saved ? 'Remove from saved' : 'Save gig'}" title="${saved ? 'Remove from saved' : 'Save gig'}">${saved ? '♥' : '♡'}</button>
+      <button class="saveBtn ${saved ? 'saved' : ''}" data-save="${g.id}" aria-label="${saved ? 'Remove from saved' : 'Save gig'}" title="${saved ? 'Remove from saved' : 'Save gig'}">${icon('heart')}</button>
       <span class="catTag">${esc(g.category)}</span>${g.seller&&g.seller.online?'<span class="onlineTag">● Online</span>':''}</div>
     <div class="gigBody">
       <div class="sellerLine">${avatar(g.seller)}
@@ -146,7 +179,7 @@ function sellerCard(s) {
     <div>${s.sellerLevel ? `<span class="level">${esc(s.sellerLevel)}</span>` : ''}</div>
     <p><b style="color:var(--ink)">${esc(s.headline || 'Freelancer')}</b><br>${esc((s.bio || '').slice(0, 110))}${(s.bio || '').length > 110 ? '…' : ''}</p>
     <div>${stars(s.rating, s.reviewCount)}</div>
-    <div class="sellerMeta"><span><b>${s.activeGigs}</b> gigs</span><span>📍 ${esc(s.location || 'Remote')}</span><span>⏱ ${esc(s.responseTime || 'within a day')}</span></div>
+    <div class="sellerMeta"><span><b>${s.activeGigs}</b> gigs</span><span>${icon('pin','icoSm')} ${esc(s.location || 'Remote')}</span><span>${icon('clock','icoSm')} ${esc(s.responseTime || 'within a day')}</span></div>
     <div class="tags" style="justify-content:center;margin-bottom:16px">${(s.skills || []).slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')}</div>
     <a class="btn small block ghost" href="#/seller/${s.id}">View profile</a></article>`;
 }
@@ -160,7 +193,7 @@ document.addEventListener('click', async e => {
     try {
       const d = await api('/api/favorites/' + save.dataset.save, { method: 'POST' });
       if (d.saved) savedIds.add(save.dataset.save); else savedIds.delete(save.dataset.save);
-      save.classList.toggle('saved', d.saved); save.textContent = d.saved ? '♥' : '♡';
+      save.classList.toggle('saved', d.saved); /* heart state via class */
       toast(d.saved ? 'Saved to your wishlist.' : 'Removed from saved gigs.');
       if (location.hash.startsWith('#/saved')) router();
     } catch (err) { toast(err.message); }
@@ -177,7 +210,7 @@ async function renderAuth() {
     try { unread = (await api('/api/dashboard')).stats.unread; } catch { /* ignore */ }
     area.innerHTML = `
       ${user.role === 'seller' ? '<a class="btn accent small" href="#/create-gig">+ Publish gig</a>' : ''}
-      <a class="bell" href="#/notifications" title="Notifications" style="display:grid;place-items:center">🔔${unread ? `<b>${unread}</b>` : ''}</a>
+      <a class="bell" href="#/notifications" title="Notifications" style="display:grid;place-items:center">${icon('bell')}${unread ? `<b>${unread}</b>` : ''}</a>
       <a class="userChip" href="#/dashboard">${avatar(user, 'sm')}<span>${esc(user.name.split(' ')[0])}<small>${esc(user.role)}</small></span></a>`;
   }
   $('#mobileNav').innerHTML = `
@@ -211,72 +244,128 @@ function renderHome(home) {
   const cats = home.categories, gigData = { gigs: home.gigs }, sellerData = { sellers: home.sellers };
   const health = { counts: home.counts };
   const featured = gigData.gigs[0];
+  const marqueeItems = [...CATEGORIES, 'Milestone contracts', 'Verified reviews', 'Custom offers', 'Secure chat'];
   app.innerHTML = `
-  <section class="hero"><div class="heroGrid">
-    <div>
-      <p class="eyebrow"><span class="liveDot"></span> Freelancing marketplace · Buyers & sellers</p>
-      <h1>Hire talent.<br>Build <span class="hl">anything.</span></h1>
-      <p class="lead">Buyers hire sellers through clear gigs and packages — proposals become contracts, work is tracked in milestones, and payment releases when you approve.</p>
-      <form class="searchBar" id="heroSearch"><input id="heroQ" placeholder="Try “React website”, “logo”, “SEO articles”…"><button class="btn" type="submit">Search</button></form>
-      <div class="trustRow"><span>✓ Milestone tracking</span><span>✓ Verified reviews</span><span>✓ Secure contracts</span></div>
-      <div class="popular"><span>Trending:</span>${(home.trending || ['React', 'Logo', 'Flutter', 'SEO', 'Video']).map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>
-      <div class="heroStats">
-        <div><b>${health.counts.gigs}</b><span>Live gigs</span></div>
-        <div><b>${health.counts.sellers}</b><span>Freelancers</span></div>
-        <div><b>${health.counts.contracts}</b><span>Contracts</span></div>
-        <div><b>3</b><span>Packages per gig</span></div>
+  <section class="hero corpHero">
+    <div class="heroBg" aria-hidden="true"><span class="orb orbA" data-parallax="0.12"></span><span class="orb orbB" data-parallax="-0.08"></span><span class="heroGridLines"></span></div>
+    <div class="heroGrid">
+    <div class="heroCopy">
+      <p class="eyebrow light"><span class="liveDot"></span> WorkNest Marketplace</p>
+      <h1>Hire proven talent.<br>Deliver with <span class="hl">certainty.</span></h1>
+      <p class="lead">A corporate-grade freelancing platform: structured gigs, transparent packages, milestone contracts and verified reviews — for buyers who need work done right, and sellers who deliver professionally.</p>
+      <form class="searchBar corpSearch" id="heroSearch">${icon('search')}<input id="heroQ" placeholder="Search services — React website, brand identity, SEO…" aria-label="Search services"><button class="btn accent" type="submit">Search</button></form>
+      <div class="popular light"><span>Trending</span>${(home.trending || ['React website','Logo design','Flutter app']).map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>
+      <div class="heroStats corpStats">
+        <div><b data-count="${health.counts.gigs}">0</b><span>Live gigs</span></div>
+        <div><b data-count="${health.counts.sellers}">0</b><span>Freelancers</span></div>
+        <div><b data-count="${health.counts.contracts}">0</b><span>Contracts</span></div>
+        <div><b data-count="3">0</b><span>Packages / gig</span></div>
+      </div>
+      <div class="trustRow corpTrust"><span>${icon('layers','icoSm')} Milestone tracking</span><span>${icon('shield','icoSm')} Secure contracts</span><span>${icon('star','icoSm')} Verified reviews</span></div>
+    </div>
+    <div class="heroStage" id="heroStage">
+      <div class="stageCard stageMain" data-tilt>
+        ${featured ? `<div class="cover">${coverSVG(featured)}</div>
+        <div class="sellerLine">${avatar(featured.seller)}<div><b>${esc(featured.seller.name)}</b><small>${esc(featured.seller.headline)}</small></div><span class="level">${esc(featured.seller.sellerLevel || '')}</span></div>
+        <h3><a href="#/gig/${featured.id}">${esc(featured.title)}</a></h3>
+        <div>${stars(featured.rating, featured.reviewCount)}</div>
+        <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(featured.price)}</span></div>
+        <a class="btn small" href="#/gig/${featured.id}">View gig</a></div>` : '<p>Featured gigs loading.</p>'}
+      </div>
+      <div class="stageCard stageFloat floatA" data-parallax="0.06">
+        <span class="floatIco">${icon('layers')}</span><div><b>Milestone approved</b><small>Contract progress · 75%</small>
+        <div class="progress"><i style="width:75%"></i></div></div>
+      </div>
+      <div class="stageCard stageFloat floatB" data-parallax="-0.05">
+        <span class="floatIco gold">${icon('wallet')}</span><div><b>Payment released</b><small>On buyer approval</small></div>
+      </div>
+      <div class="stageCard stageFloat floatC" data-parallax="0.09">
+        <span class="floatIco">${icon('shield')}</span><div><b>Verified seller</b><small>Level, rating & reviews</small></div>
       </div>
     </div>
-    ${featured ? `<div class="heroCard">
-      <div class="cover">${coverSVG(featured)}</div>
-      <div class="sellerLine">${avatar(featured.seller)}<div><b>${esc(featured.seller.name)}</b><small>${esc(featured.seller.headline)}</small></div><span class="level">${esc(featured.seller.sellerLevel || '')}</span></div>
-      <h3 style="margin-top:14px"><a href="#/gig/${featured.id}">${esc(featured.title)}</a></h3>
-      <div>${stars(featured.rating, featured.reviewCount)}</div>
-      <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(featured.price)}</span></div>
-      <a class="btn small" href="#/gig/${featured.id}">Order now</a></div>
-      <div class="flow"><span>Proposal</span>→<span>Contract</span>→<span>Milestones</span>→<span>Review ✓</span></div>
-    </div>` : ''}
-  </div></section>
-  <section class="section servicesSection"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">Services</p><h2>Explore services</h2><p class="sectionSub">Development, design, writing, video and more — clear packages, real ratings, milestone-tracked delivery.</p></div><a class="btn ghost" href="#/gigs">Browse all gigs →</a></div>
-    <div class="catGrid">${cats.map((c, i) => `<a class="catCard" style="--i:${i}" href="#/gigs?category=${encodeURIComponent(c.name)}">
-      <span class="catGlow" aria-hidden="true"></span>
-      <div class="catIcon" style="background:${CAT_COLORS[c.name] || '#eef7f2'}">${CAT_ICONS[c.name] || '✦'}</div>
+  </div>
+  <div class="marquee" aria-hidden="true"><div class="marqueeTrack">${[...marqueeItems, ...marqueeItems].map(t => `<span>${esc(t)}</span><i></i>`).join('')}</div></div>
+  </section>
+
+  <section class="section servicesSection corpSection"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">01 — Services</p><h2>Expertise for every stage<br>of your business</h2>
+    <p class="sectionSub">Eight professional categories with clear packages, delivery timelines and seller accountability built in.</p></div>
+    <a class="btn ghost" href="#/gigs">Browse all gigs</a></div>
+    <div class="catGrid corpCats">${cats.map((c, i) => `<a class="catCard" style="--i:${i}" href="#/gigs?category=${encodeURIComponent(c.name)}" data-tilt>
+      <span class="catNum">0${i+1}</span>
+      <div class="catIcon" style="background:${CAT_COLORS[c.name] || '#eef7f2'}">${icon(CAT_ICON_NAMES[c.name] || 'layers')}</div>
       <b>${esc(c.name)}</b><p>${c.gigs} gig${c.gigs === 1 ? '' : 's'} available</p>
       <span class="catExplore">Explore services <i>→</i></span></a>`).join('')}</div>
   </div></section>
-  <section class="section stepsSection"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">How WorkNest works</p><h2>From brief to done, in four clear steps</h2></div><a class="btn ghost" href="#/how">Full guide →</a></div>
-    <div class="stepsGrid">
-      <article class="stepCard"><b>01</b><span class="stepIco">⌕</span><h3>Find a gig</h3><p>Search services, compare packages, ratings, delivery time and seller level.</p></article>
-      <article class="stepCard"><b>02</b><span class="stepIco">✎</span><h3>Send a proposal</h3><p>Share your project, budget and requirements. Chat before you commit.</p></article>
-      <article class="stepCard"><b>03</b><span class="stepIco">▦</span><h3>Track milestones</h3><p>Accepted proposals become contracts split into clear, trackable milestones.</p></article>
-      <article class="stepCard"><b>04</b><span class="stepIco">★</span><h3>Approve & review</h3><p>Approve delivered work, release the milestone and leave a verified review.</p></article>
+
+  <section class="section corpDark"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow light">02 — How it works</p><h2>From brief to delivery,<br>without the chaos</h2></div>
+    <a class="btn ghost lightBtn" href="#/how">Full guide</a></div>
+    <div class="stepsGrid corpSteps">
+      <article class="stepCard"><b>01</b><span class="stepIco">${icon('search')}</span><h3>Find the right gig</h3><p>Compare packages, ratings, delivery time, queue and seller level before you commit.</p></article>
+      <article class="stepCard"><b>02</b><span class="stepIco">${icon('file')}</span><h3>Send a structured proposal</h3><p>Share goals, requirements and references. Pricing is fixed by the package — no surprises.</p></article>
+      <article class="stepCard"><b>03</b><span class="stepIco">${icon('layers')}</span><h3>Track every milestone</h3><p>Accepted proposals become contracts with due dates, submissions and revision rounds.</p></article>
+      <article class="stepCard"><b>04</b><span class="stepIco">${icon('check')}</span><h3>Approve & review</h3><p>Release payment only when work meets the brief, then leave a verified review.</p></article>
     </div>
-    <div class="whyStrip"><div><strong>For buyers</strong><span>Clear packages, no surprise pricing, progress you can see.</span></div><div><strong>For sellers</strong><span>Publish gigs, send custom offers and build your reputation.</span></div><a class="btn accent" href="#/register">Create free account</a></div>
+    <div class="whyStrip corpWhy"><div><strong>For buyers</strong><span>Transparent pricing, visible progress, accountable delivery.</span></div>
+    <div><strong>For sellers</strong><span>Professional gig studio, custom offers, analytics and reputation that compounds.</span></div>
+    <a class="btn accent" href="#/register">Create free account</a></div>
   </div></section>
-  <section class="section alt"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">Featured</p><h2>Popular gigs right now</h2></div><a class="btn ghost" href="#/gigs">See all →</a></div>
+
+  <section class="section corpSection"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">03 — Featured work</p><h2>Popular gigs right now</h2>
+    <p class="sectionSub">Top-performing services ranked by orders and buyer ratings.</p></div><a class="btn ghost" href="#/gigs">See all gigs</a></div>
     <div class="grid">${gigData.gigs.map(gigCard).join('')}</div>
   </div></section>
-  <section class="section profilesSection"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">Freelancer profiles</p><h2>Top-rated sellers</h2><p class="sectionSub">Compare level, rating, response time and skills before you send a proposal.</p></div><a class="btn ghost" href="#/sellers">All freelancers →</a></div>
+
+  <section class="section corpFeatures"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">04 — Platform</p><h2>Built for serious work</h2>
+    <p class="sectionSub">The controls businesses expect, without enterprise complexity.</p></div></div>
+    <div class="featureGrid">
+      ${[['shield','Secure contracts','Every order becomes a contract with parties, amount, package and delivery date on record.'],
+         ['layers','Milestone control','Split work into funded stages. Approve, request revisions, or release — step by step.'],
+         ['users','Separate accounts','Buyer, seller and admin roles enforced on the server. No blurred permissions.'],
+         ['chart','Seller analytics','Views, orders, conversion and revenue per gig, so sellers improve what matters.'],
+         ['message','On-platform chat','Proposal and contract conversations stay attached to the work, with contact-sharing blocked.'],
+         ['lock','Account security','Supabase Auth, rate limiting, CSP headers, report moderation and password controls.']]
+        .map(([ico,t,d]) => `<article class="featureCard" data-tilt><span class="featureIco">${icon(ico)}</span><h3>${t}</h3><p>${d}</p></article>`).join('')}
+    </div>
+  </div></section>
+
+  <section class="section profilesSection corpSection"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">05 — Talent</p><h2>Top-rated sellers</h2>
+    <p class="sectionSub">Compare level, completion rate, response time and portfolio before hiring.</p></div>
+    <a class="btn ghost" href="#/sellers">All freelancers</a></div>
     <div class="grid sellers">${sellerData.sellers.map(sellerCard).join('')}</div>
   </div></section>
-  ${(home.reviews && home.reviews.length) ? `<section class="section alt" style="padding-top:44px;padding-bottom:44px"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">Buyer reviews</p><h2>Work buyers rated highly</h2></div></div>
+
+  ${(home.reviews && home.reviews.length) ? `<section class="section corpReviews"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">06 — Client proof</p><h2>Work buyers rated highly</h2></div></div>
     <div class="grid">${home.reviews.map(r => `<article class="reviewCard"><div>${stars(r.rating)}</div><p>“${esc(r.comment)}”</p><small><b>${esc(r.buyerName)}</b> · hired ${esc(r.sellerName)}</small></article>`).join('')}</div>
   </div></section>` : ''}
   <div id="recentWrap"></div>
-  <section class="section" style="padding-top:0"><div class="wrap"><div class="cta">
-    <div><h2>Ready to get work done — or get hired?</h2>
-    <p>Join as a Buyer to hire through gigs and milestones, or as a Seller to publish packages and earn from your skills.</p></div>
-    <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn accent" href="#/register">Join WorkNest</a><a class="btn ghost" href="#/how">How it works</a></div>
+
+  <section class="section corpSection"><div class="wrap faqWrap">
+    <div><p class="eyebrow">07 — Questions</p><h2>Before you hire<br>or get hired</h2>
+    <p class="sectionSub">Straight answers on pricing, milestones and getting started.</p></div>
+    <div>
+      ${[['How does pricing work?','Each gig has Basic, Standard and Premium packages set by the seller, plus optional extras. The server enforces package pricing, so the price you see is the price in the contract.'],
+         ['When does the seller get paid?','Work is split into milestones. Payment releases when the buyer approves submitted work — or requests a revision with clear notes first.'],
+         ['Can I post a brief instead of ordering a gig?','Yes. Buyers post requests and sellers reply with custom offers. Accepting an offer creates a contract automatically.'],
+         ['How do sellers publish a gig?','Create a seller account and use the gig studio: live preview, quality checklist, packages, extras, FAQs and cover themes in four steps.']]
+        .map(([q,a]) => `<details class="faq corpFaq"><summary>${q}</summary><p>${a}</p></details>`).join('')}
+    </div>
+  </div></section>
+
+  <section class="section" style="padding-top:0"><div class="wrap"><div class="cta corpCta">
+    <div><p class="eyebrow light">Get started</p><h2>Ready to get work done —<br>or get hired?</h2>
+    <p>Join as a Buyer to hire through gigs and milestones, or as a Seller to publish packages and build a professional reputation.</p></div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn accent" href="#/register">Join WorkNest</a><a class="btn ghost lightBtn" href="#/how">How it works</a></div>
   </div></div></section>`;
   try {
     const recent = JSON.parse(localStorage.getItem('wn_recent') || '[]');
     if (recent.length) $('#recentWrap').innerHTML = `<section class="section" style="padding-top:10px"><div class="wrap">
-      <div class="headRow"><div><p class="eyebrow">Pick up where you left off</p><h2>Recently viewed</h2></div>
+      <div class="headRow"><div><p class="eyebrow">Continue</p><h2>Recently viewed</h2></div>
       <button class="btn ghost small" id="clearRecent">Clear</button></div>
       <div class="recentRow">${recent.slice(0,4).map(r => `<a class="recentCard" href="#/gig/${esc(r.id)}"><span>${coverSVG(r)}</span><b>${esc(r.title)}</b><small>From ${money(r.price)} · ${esc(r.category)}</small></a>`).join('')}</div>
       </div></section>`;
@@ -286,6 +375,73 @@ function renderHome(home) {
     e.preventDefault();
     location.hash = '#/gigs?q=' + encodeURIComponent($('#heroQ').value.trim());
   });
+  initCorpMotion();
+}
+
+/* ---------- corporate motion: 3D tilt, parallax, counters ---------- */
+let corpScrollBound = false;
+function initCorpMotion() {
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // animated counters
+  document.querySelectorAll('[data-count]').forEach(el => {
+    const target = Number(el.dataset.count) || 0;
+    if (reduced || !target) { el.textContent = target; return; }
+    const start = performance.now(), dur = 1100;
+    const tick = t => {
+      const p = Math.min(1, (t - start) / dur);
+      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  if (reduced) return;
+  // 3D tilt on cards (desktop pointer only)
+  if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    document.querySelectorAll('[data-tilt]').forEach(el => {
+      el.addEventListener('pointermove', e => {
+        const r = el.getBoundingClientRect();
+        const x = (e.clientX - r.left) / r.width - .5;
+        const y = (e.clientY - r.top) / r.height - .5;
+        el.style.transform = `perspective(900px) rotateY(${x * 7}deg) rotateX(${-y * 7}deg) translateY(-4px)`;
+      });
+      el.addEventListener('pointerleave', () => { el.style.transform = ''; });
+    });
+    const stage = $('#heroStage');
+    if (stage) {
+      stage.addEventListener('pointermove', e => {
+        const r = stage.getBoundingClientRect();
+        const x = (e.clientX - r.left) / r.width - .5;
+        const y = (e.clientY - r.top) / r.height - .5;
+        stage.style.setProperty('--tiltX', (x * 10) + 'deg');
+        stage.style.setProperty('--tiltY', (-y * 8) + 'deg');
+      });
+      stage.addEventListener('pointerleave', () => {
+        stage.style.setProperty('--tiltX', '0deg'); stage.style.setProperty('--tiltY', '0deg');
+      });
+    }
+  }
+  // scroll parallax (single rAF-throttled listener)
+  if (!corpScrollBound) {
+    corpScrollBound = true;
+    let ticking = false;
+    window.addEventListener('scroll', () => {
+      if (ticking) return; ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        document.querySelectorAll('[data-parallax]').forEach(el => {
+          const r = el.getBoundingClientRect();
+          if (r.bottom < -100 || r.top > innerHeight + 100) return;
+          const offset = (r.top + r.height / 2 - innerHeight / 2) * Number(el.dataset.parallax);
+          el.style.translate = `0 ${offset.toFixed(1)}px`;
+        });
+        const bar = $('#scrollProgress');
+        if (bar) {
+          const max = document.documentElement.scrollHeight - innerHeight;
+          bar.style.width = (max > 0 ? (scrollY / max) * 100 : 0) + '%';
+        }
+      });
+    }, { passive: true });
+  }
 }
 
 /* ---------- gigs browse ---------- */
@@ -312,7 +468,7 @@ async function viewGigs(params) {
       <button class="btn small" type="submit">Apply filters</button>
       <a class="btn small ghost" href="#/gigs">Reset</a>
     </form>
-    <div class="quickCats">${['All',...CATEGORIES].map(c=>`<a class="${c===state.category?'active':''}" href="#/gigs${c==='All'?'':'?category='+encodeURIComponent(c)}">${CAT_ICONS[c]||'✦'} ${c}</a>`).join('')}</div>
+    <div class="quickCats">${['All',...CATEGORIES].map(c=>`<a class="${c===state.category?'active':''}" href="#/gigs${c==='All'?'':'?category='+encodeURIComponent(c)}">${c==='All'?'':icon(CAT_ICON_NAMES[c]||'layers','icoSm')} ${c}</a>`).join('')}</div>
     <div id="gigResults"><div class="grid">${'<div class="sk skGig"></div>'.repeat(3)}</div></div>
   </div></section>`;
   const qs = new URLSearchParams({ q: state.q, category: state.category, sort: state.sort, page: state.page, limit: 9 });
@@ -388,7 +544,7 @@ async function viewGig(id) {
           ${gig.seller.sellerLevel ? `<span class="level">${esc(gig.seller.sellerLevel)}</span>` : ''}
           <span style="margin-left:8px">${stars(gig.rating, gig.reviewCount)}</span>
           <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn small ghost" data-save="${gig.id}">${saved ? '♥ Saved' : '♡ Save'}</button>
+          <button class="btn small ghost" data-save="${gig.id}">${saved ? 'Saved' : 'Save'}</button>
           <button class="btn small ghost" id="shareGig">Share</button>
           ${user && user.id !== gig.ownerId ? '<button class="btn small ghost" id="reportGig">Report</button>' : ''}</span>
         </div>
@@ -447,7 +603,7 @@ async function viewGig(id) {
     $('#orderPanel').innerHTML = `
       <div class="pkgTabs">${gig.packages.map((x, i) => `<button data-pkg="${i}" class="${i === pkgIndex ? 'active' : ''}">${esc(x.name)}</button>`).join('')}</div>
       <div class="pkgPrice"><b>${money(p.price)}</b><span class="level">${esc(p.title)}</span></div>
-      <div class="pkgMeta"><span>🕐 ${p.deliveryDays}-day delivery</span><span>↻ ${p.revisions >= 99 ? 'Unlimited' : p.revisions} revisions</span></div>
+      <div class="pkgMeta"><span>${p.deliveryDays}-day delivery</span><span>↻ ${p.revisions >= 99 ? 'Unlimited' : p.revisions} revisions</span></div>
       <ul class="checkList">${p.features.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
       ${(gig.extras||[]).length?`<div class="extras"><h4>Gig extras</h4>${gig.extras.map(x=>`<label class="extraRow"><input type="checkbox" data-extra="${esc(x.id)}" data-price="${x.price}"><span><b>${esc(x.title)}</b><small>${esc(x.description||'')}</small></span><strong>+${money(x.price)}</strong></label>`).join('')}<p class="hint" id="extrasTotal">Extras total: $0</p></div>`:''}
       ${isOwn ? `<a class="btn block" href="#/edit-gig/${gig.id}">Edit your gig</a><p class="hint">This is your gig — buyers see the order form here.</p>`
@@ -507,7 +663,7 @@ async function viewSeller(id) {
     <div class="profileHead">${avatar(seller, 'lg')}
       <div class="who"><h2>${esc(seller.name)} ${seller.sellerLevel ? `<span class="level">${esc(seller.sellerLevel)}</span>` : ''}</h2>
       <p class="lead" style="font-size:17px;margin:4px 0">${esc(seller.headline || 'Freelancer')}</p>
-      <div>${stars(seller.rating, seller.reviewCount)} <span class="meta" style="display:inline">· 📍 ${esc(seller.location || 'Remote')} · ⏱ Responds ${esc(seller.responseTime || 'within a day')}</span></div></div>
+      <div>${stars(seller.rating, seller.reviewCount)} <span class="meta" style="display:inline">· ${esc(seller.location || 'Remote')} · Responds ${esc(seller.responseTime || 'within a day')}</span></div></div>
       ${user && user.id === seller.id ? '<a class="btn" style="margin-left:auto" href="#/profile">Edit profile</a>' : ''}
     </div>
     <div class="profileGrid">
@@ -570,14 +726,14 @@ function viewHow() {
     <p class="eyebrow">How WorkNest works</p><h2>Two account types, one clear workflow</h2>
     <p class="lead" style="margin-bottom:32px">Buyers and Sellers have separate dashboards and permissions, enforced on the server. Admins moderate the marketplace separately.</p>
     <div class="howGrid">
-      <div class="howCard"><div class="catIcon" style="background:#d9f5e3">🛒</div><h3>For Buyers</h3>
+      <div class="howCard"><div class="catIcon" style="background:#d9f5e3">${icon('cart')}</div><h3>For Buyers</h3>
         <ol><li>Browse gigs and compare Basic / Standard / Premium packages.</li>
         <li>Send an order request with your budget and project details.</li>
         <li>When the seller accepts, a contract with milestones is created.</li>
         <li>Chat in the contract, approve submitted work, release milestones.</li>
         <li>Complete the contract and leave a star review.</li></ol>
         <a class="btn" href="#/register">Join as Buyer</a></div>
-      <div class="howCard"><div class="catIcon" style="background:#fef3c7">🚀</div><h3>For Sellers</h3>
+      <div class="howCard"><div class="catIcon" style="background:#fef3c7">${icon('rocket')}</div><h3>For Sellers</h3>
         <ol><li>Create a profile with skills, languages and portfolio.</li>
         <li>Publish gigs with three priced packages and requirements.</li>
         <li>Receive order requests — accept or decline from your dashboard.</li>
@@ -621,9 +777,9 @@ function viewRegister() {
     <div class="panel">
       <label style="margin-top:0">I am joining as a…</label>
       <div class="rolePick">
-        <button type="button" class="roleCard active" data-role="buyer"><span class="ico">🛒</span><b>Buyer</b>
+        <button type="button" class="roleCard active" data-role="buyer"><span class="ico">${icon('cart')}</span><b>Buyer</b>
           <p>I want to hire freelancers, place orders and manage contracts.</p></button>
-        <button type="button" class="roleCard" data-role="seller"><span class="ico">🚀</span><b>Seller</b>
+        <button type="button" class="roleCard" data-role="seller"><span class="ico">${icon('rocket')}</span><b>Seller</b>
           <p>I want to publish gigs, receive orders and earn from my skills.</p></button>
       </div>
       <form id="regForm">
@@ -667,19 +823,19 @@ function viewRegister() {
 /* ---------- dashboard shell ---------- */
 function dashShell(active, title, subtitle, content) {
   const links = [
-    ['dashboard', '#/dashboard', '🏠 Dashboard'],
-    ['orders', '#/orders', user.role === 'seller' ? '📦 Orders & requests' : '📦 My orders'],
-    ...(user.role === 'seller' ? [['mygigs', '#/my-gigs', '🎯 My gigs'], ['earnings', '#/earnings', '💰 Earnings']] : []),
-    ['saved', '#/saved', '♥ Saved gigs'],
-    ['notifications', '#/notifications', '🔔 Notifications'],
-    ['profile', '#/profile', '👤 Profile'],
-    ...(user.role === 'admin' ? [['admin', '#/admin', '🛡️ Admin']] : []),
+    ['dashboard', '#/dashboard', 'home', 'Dashboard'],
+    ['orders', '#/orders', 'box', user.role === 'seller' ? 'Orders & requests' : 'My orders'],
+    ...(user.role === 'seller' ? [['mygigs', '#/my-gigs', 'target', 'My gigs'], ['earnings', '#/earnings', 'wallet', 'Earnings']] : []),
+    ['saved', '#/saved', 'heart', 'Saved gigs'],
+    ['notifications', '#/notifications', 'bell', 'Notifications'],
+    ['profile', '#/profile', 'user', 'Profile'],
+    ...(user.role === 'admin' ? [['admin', '#/admin', 'shield', 'Admin']] : []),
   ];
   app.innerHTML = `<section class="section"><div class="wrap">
     <p class="eyebrow">${esc(user.role)} account</p><h2>${esc(title)}</h2>
     <p class="lead" style="font-size:16px;margin-bottom:28px">${esc(subtitle)}</p>
     <div class="dashLayout">
-      <aside class="sideNav">${links.map(([k, href, label]) => `<a href="${href}" class="${k === active ? 'active' : ''}">${label}</a>`).join('')}
+      <aside class="sideNav">${links.map(([k, href, ico, label]) => `<a href="${href}" class="${k === active ? 'active' : ''}">${icon(ico,'icoSm')} ${label}</a>`).join('')}
         <a href="#" id="logoutLink">↩ Sign out</a></aside>
       <div id="dashContent">${content}</div>
     </div></div></section>`;
@@ -739,7 +895,7 @@ function proposalCard(p) {
         <button class="btn small danger" data-proposal="${p.id}" data-action="decline">Decline</button>` : ''}
       ${p.status === 'pending' && user.id === p.buyerId ? `
         <button class="btn small danger" data-proposal="${p.id}" data-action="withdraw">Withdraw request</button>` : ''}
-      <button class="btn small ghost" data-chat="${p.id}">💬 Message</button>
+      <button class="btn small ghost" data-chat="${p.id}">Message</button>
     </div>
     <div id="chat-${p.id}" class="hidden" style="margin-top:16px"></div>
   </div>`;
@@ -1292,7 +1448,7 @@ async function viewGigEditor(editId) {
       <p class="hint">Say exactly what the buyer gets. Example: “I will design a memorable logo and complete brand identity”.</p>
       <label>Category</label>
       <div class="catPick">${CATEGORIES.map(c => `<button type="button" data-cat="${esc(c)}" class="${c===draft.category?'active':''}">
-        <span style="background:${CAT_COLORS[c]}">${CAT_ICONS[c]}</span>${esc(c)}</button>`).join('')}</div>
+        <span style="background:${CAT_COLORS[c]}">${icon(CAT_ICON_NAMES[c]||'layers')}</span>${esc(c)}</button>`).join('')}</div>
       <input type="hidden" id="wCat" value="${esc(draft.category)}">
       <div class="formRow"><div><label>Subcategory</label><input id="wSub" maxlength="60" placeholder="e.g. Landing Pages, Logo Design, SEO Articles" value="${esc(draft.subcategory)}"></div>
       <div><label>Search tags (comma separated, max 8)</label><input id="wTags" placeholder="React, Landing Page, UI Design" value="${esc(draft.tags)}"></div></div>
@@ -1378,7 +1534,7 @@ async function viewGigEditor(editId) {
             ${step > 1 ? '<button class="btn ghost" id="wBack">← Back</button>' : '<span></span>'}
             ${!editId ? '<button class="btn ghost" id="wClearDraft">Clear draft</button>' : ''}
             ${step < 4 ? '<button class="btn" id="wNext">Continue →</button>'
-              : `<button class="btn accent" id="wPublish">${editId ? 'Save changes' : '🚀 Publish gig'}</button>`}
+              : `<button class="btn accent" id="wPublish">${editId ? 'Save changes' : 'Publish gig'}</button>`}
           </div></div>
         <aside class="studioPreview"><p class="eyebrow">Live preview</p><div id="wizardPreview"></div></aside>
       </div>`;
@@ -1425,7 +1581,7 @@ async function viewGigEditor(editId) {
         location.hash = '#/gig/' + d.gig.id;
       } catch (err) {
         $('#wizardError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`;
-        pub.disabled = false; pub.textContent = editId ? 'Save changes' : '🚀 Publish gig';
+        pub.disabled = false; pub.textContent = editId ? 'Save changes' : 'Publish gig';
       }
     };
     // live updates
