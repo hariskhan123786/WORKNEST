@@ -8,7 +8,8 @@ const crypto = require('crypto');
 const path = require('path');
 const app = express();
 app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(__dirname, '..', 'public')));
+app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: '1h', etag: true, setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400') }));
+app.set('etag', 'strong');
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
@@ -16,6 +17,10 @@ const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'm
 let db = Object.fromEntries(COLLECTIONS.map(c => [c, []]));
 let dbMode = 'memory';
 let pool = null;
+let lastLoadAt = 0;
+let refreshPromise = null;
+let statsCache = null;
+const REFRESH_TTL_MS = 15000;
 
 function hashPassword(p) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -120,19 +125,85 @@ function seed() {
 }
 
 async function persist(collection, record) {
+  statsCache = null;
   if (!pool) return;
   await pool.query(`INSERT INTO worknest_${collection} (id, data) VALUES ($1, $2::jsonb)
     ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`, [record.id, JSON.stringify(record)]);
 }
 async function removeRecord(collection, recordId) {
+  statsCache = null;
   if (!pool) return;
   await pool.query(`DELETE FROM worknest_${collection} WHERE id = $1`, [recordId]);
 }
 async function loadFromPg() {
-  for (const c of COLLECTIONS) {
-    const { rows } = await pool.query(`SELECT data FROM worknest_${c} ORDER BY created_at ASC`);
-    db[c] = rows.map(r => r.data);
+  const results = await Promise.all(COLLECTIONS.map(c =>
+    pool.query(`SELECT data FROM worknest_${c} ORDER BY created_at ASC`)));
+  COLLECTIONS.forEach((c, i) => { db[c] = results[i].rows.map(r => r.data); });
+  lastLoadAt = Date.now(); statsCache = null;
+}
+const isSeedEmail = e => /@(worknest|technest)\.local$/i.test(String(e || ''));
+async function dedupeSeedData() {
+  // First boot raced across serverless instances and seeded ~11x. Collapse
+  // seed duplicates to the earliest record, remap references, delete dup rows.
+  const userMap = new Map(), seenEmail = new Map(), deleteIds = {};
+  const markDelete = (c, idv) => { (deleteIds[c] = deleteIds[c] || []).push(idv); };
+  for (const u of db.users) {
+    if (!isSeedEmail(u.email)) continue;
+    const key = String(u.email).toLowerCase();
+    if (seenEmail.has(key)) { userMap.set(u.id, seenEmail.get(key)); markDelete('users', u.id); }
+    else seenEmail.set(key, u.id);
   }
+  if (!userMap.size) return 0;
+  const remapUser = idv => userMap.get(idv) || idv;
+  const changed = [];
+  const touch = (c, r, fields) => { let d = false; for (const f of fields) if (r[f] && userMap.has(r[f])) { r[f] = remapUser(r[f]); d = true; } if (d) changed.push([c, r]); };
+  db.gigs.forEach(g => touch('gigs', g, ['ownerId']));
+  db.requests.forEach(r => touch('requests', r, ['buyerId']));
+  db.reviews.forEach(r => touch('reviews', r, ['sellerId', 'buyerId']));
+  db.proposals.forEach(r => touch('proposals', r, ['buyerId', 'sellerId']));
+  db.contracts.forEach(r => touch('contracts', r, ['buyerId', 'sellerId']));
+  db.offers.forEach(r => touch('offers', r, ['sellerId']));
+  db.messages.forEach(r => touch('messages', r, ['senderId']));
+  db.notifications.forEach(r => touch('notifications', r, ['userId']));
+  db.favorites.forEach(r => touch('favorites', r, ['userId']));
+  const seedUserIds = new Set(db.users.filter(u => isSeedEmail(u.email)).map(u => u.id));
+  const gigMap = new Map(), seenGig = new Map();
+  for (const g of db.gigs) {
+    if (!seedUserIds.has(g.ownerId)) continue;
+    const key = g.ownerId + '|' + String(g.title).toLowerCase();
+    if (seenGig.has(key)) { gigMap.set(g.id, seenGig.get(key)); markDelete('gigs', g.id); }
+    else seenGig.set(key, g.id);
+  }
+  const remapGig = idv => gigMap.get(idv) || idv;
+  for (const c of ['proposals', 'contracts', 'reviews', 'offers', 'favorites'])
+    for (const r of db[c]) if (r.gigId && gigMap.has(r.gigId)) { r.gigId = remapGig(r.gigId); changed.push([c, r]); }
+  const seenReview = new Set();
+  for (const r of db.reviews) {
+    if (!(String(r.contractId || '').startsWith('seed-') || r.buyerId === 'seed-buyer')) continue;
+    const key = r.sellerId + '|' + r.comment;
+    if (seenReview.has(key)) markDelete('reviews', r.id); else seenReview.add(key);
+  }
+  const seenReq = new Set();
+  for (const r of db.requests) {
+    if (!seedUserIds.has(r.buyerId)) continue;
+    const key = r.buyerId + '|' + String(r.title).toLowerCase();
+    if (seenReq.has(key)) markDelete('requests', r.id); else seenReq.add(key);
+  }
+  const delSet = Object.fromEntries(Object.entries(deleteIds).map(([c, ids]) => [c, new Set(ids)]));
+  for (const c of COLLECTIONS) if (delSet[c]) db[c] = db[c].filter(r => !delSet[c].has(r.id));
+  if (pool) {
+    await Promise.all(Object.entries(deleteIds).map(([c, ids]) =>
+      pool.query(`DELETE FROM worknest_${c} WHERE id = ANY($1::text[])`, [ids])));
+    const uniq = [...new Map(changed.filter(([c, r]) => !(delSet[c] && delSet[c].has(r.id))).map(([c, r]) => [c + ':' + r.id, [c, r]])).values()];
+    await Promise.all(uniq.map(([c, r]) => persist(c, r)));
+  }
+  statsCache = null;
+  return Object.values(deleteIds).reduce((a, ids) => a + ids.length, 0);
+}
+async function refreshIfStale() {
+  if (!pool || Date.now() - lastLoadAt < REFRESH_TTL_MS) return;
+  if (!refreshPromise) refreshPromise = loadFromPg().catch(e => console.error('refresh failed', e.message)).finally(() => { refreshPromise = null; });
+  await refreshPromise;
 }
 async function backfillMarketplaceFields(){
   let changed=[];
@@ -153,16 +224,24 @@ function init() {
     if (process.env.DATABASE_URL) {
       try {
         const { Pool } = require('pg');
-        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 });
-        for (const c of COLLECTIONS) {
-          await pool.query(`CREATE TABLE IF NOT EXISTS worknest_${c} (
-            id TEXT PRIMARY KEY, data JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT now())`);
-        }
-        await loadFromPg();
-        dbMode = 'postgres';
-        if (!db.users.length) {
-          seed();
-          for (const c of COLLECTIONS) for (const r of db[c]) await persist(c, r);
+        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
+        await Promise.all(COLLECTIONS.map(c => pool.query(`CREATE TABLE IF NOT EXISTS worknest_${c} (
+            id TEXT PRIMARY KEY, data JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT now())`)));
+        const lockClient = await pool.connect();
+        try {
+          await lockClient.query('SELECT pg_advisory_lock(727272)');
+          await loadFromPg();
+          dbMode = 'postgres';
+          if (!db.users.length) {
+            seed();
+            await Promise.all(COLLECTIONS.flatMap(c => db[c].map(r => persist(c, r))));
+          } else {
+            const removed = await dedupeSeedData();
+            if (removed) console.log('Removed duplicate seed records:', removed);
+          }
+        } finally {
+          await lockClient.query('SELECT pg_advisory_unlock(727272)').catch(() => {});
+          lockClient.release();
         }
       } catch (e) {
         console.error('Postgres init failed, falling back to memory:', e.message);
@@ -176,9 +255,8 @@ function init() {
       let admin = db.users.find(u => u.email === email);
       if (!admin) {
         admin = { id: id(), name: 'Platform Admin', email, role: 'admin', status: 'active', headline: '', bio: '', skills: [], languages: ['English'], location: '', responseTime: '', sellerLevel: '', portfolio: [], avatarHue: 210, password: hashPassword(process.env.ADMIN_PASSWORD), createdAt: now() };
-        db.users.push(admin);
-      } else { admin.role = 'admin'; admin.password = hashPassword(process.env.ADMIN_PASSWORD); }
-      await persist('users', admin);
+        db.users.push(admin); await persist('users', admin);
+      } else if (admin.role !== 'admin') { admin.role = 'admin'; await persist('users', admin); }
     }
   })();
   return initPromise;
@@ -186,7 +264,7 @@ function init() {
 app.use(async (req, res, next) => {
   try {
     await init();
-    if (pool && req.path.startsWith('/api/')) await loadFromPg();
+    if (pool && req.path.startsWith('/api/')) await refreshIfStale();
     next();
   } catch (e) { next(e); }
 });
@@ -195,23 +273,45 @@ const err = (res, status, message) => res.status(status).json({ error: message }
 const clean = (v, max = 2000) => String(v == null ? '' : v).trim().slice(0, max);
 const num = (v, min, max) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null; };
 const byId = (c, rid) => db[c].find(r => r.id === rid);
+function userStats() {
+  if (statsCache) return statsCache;
+  const reviews = {}, jobs = {}, gigs = {}, gigReviews = {};
+  for (const r of db.reviews) {
+    (reviews[r.sellerId] = reviews[r.sellerId] || []).push(r.rating);
+    if (r.gigId) (gigReviews[r.gigId] = gigReviews[r.gigId] || []).push(r.rating);
+  }
+  for (const c of db.contracts) if (c.status === 'completed') jobs[c.sellerId] = (jobs[c.sellerId] || 0) + 1;
+  for (const g of db.gigs) if (g.status === 'approved') gigs[g.ownerId] = (gigs[g.ownerId] || 0) + 1;
+  const avg = a => a && a.length ? Math.round((a.reduce((x, y) => x + y, 0) / a.length) * 10) / 10 : 0;
+  statsCache = { reviews, jobs, gigs, gigReviews, avg };
+  return statsCache;
+}
 function publicUser(u) {
   if (!u) return null;
   const { password, ...rest } = u;
-  const reviews = db.reviews.filter(r => r.sellerId === u.id);
-  rest.rating = reviews.length ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10 : 0;
-  rest.reviewCount = reviews.length;
-  rest.completedJobs = db.contracts.filter(c => c.sellerId === u.id && c.status === 'completed').length;
-  rest.activeGigs = db.gigs.filter(g => g.ownerId === u.id && g.status === 'approved').length;
+  const st = userStats(), rs = st.reviews[u.id] || [];
+  rest.rating = st.avg(rs); rest.reviewCount = rs.length;
+  rest.completedJobs = st.jobs[u.id] || 0;
+  rest.activeGigs = st.gigs[u.id] || 0;
   return rest;
 }
-function gigView(g) {
+function slimSeller(u) {
+  if (!u) return null;
+  const st = userStats(), rs = st.reviews[u.id] || [];
+  return { id: u.id, name: u.name, headline: u.headline, bio: String(u.bio || '').slice(0, 140), avatarHue: u.avatarHue,
+    sellerLevel: u.sellerLevel, online: !!u.online, location: u.location,
+    responseTime: u.responseTime, skills: (u.skills || []).slice(0, 4),
+    rating: st.avg(rs), reviewCount: rs.length, activeGigs: st.gigs[u.id] || 0 };
+}
+function gigView(g, fullFlag) {
+  const full = fullFlag === true; // .map(gigView) passes index — must not mean full
   const seller = byId('users', g.ownerId);
-  const reviews = db.reviews.filter(r => r.gigId === g.id);
-  const sellerView = seller ? publicUser(seller) : null;
-  return { ...g, seller: sellerView,
-    rating: reviews.length ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10 : (sellerView ? sellerView.rating : 0),
-    reviewCount: reviews.length };
+  const st = userStats(), rs = st.gigReviews[g.id] || [];
+  const sellerView = full ? publicUser(seller) : slimSeller(seller);
+  const base = full ? { ...g } : (() => { const { description, requirements, extras, faqs, packages, ...rest } = g; return rest; })();
+  return { ...base, seller: sellerView,
+    rating: rs.length ? st.avg(rs) : (sellerView ? sellerView.rating : 0),
+    reviewCount: rs.length };
 }
 async function notify(userId, text, link = '') {
   const n = { id: id(), userId, text, link, read: false, createdAt: now() };
@@ -235,10 +335,23 @@ app.get('/api/health', (req, res) => res.json({
   counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length },
   time: now(),
 }));
-app.get('/api/categories', (req, res) => res.json(CATEGORIES.map(name => ({
+const publicCache = (req, res, next) => { res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120'); next(); };
+app.get('/api/home', publicCache, (req, res) => {
+  const approved = db.gigs.filter(g => g.status === 'approved');
+  const featured = approved.map(g => gigView(g))
+    .sort((a, b) => (b.orders + b.rating * 10) - (a.orders + a.rating * 10)).slice(0, 6);
+  const sellers = db.users.filter(u => u.role === 'seller' && u.status === 'active')
+    .map(slimSeller).sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount);
+  res.json({
+    categories: CATEGORIES.map(name => ({ name, gigs: approved.filter(g => g.category === name).length })),
+    gigs: featured, sellers: sellers.slice(0, 4),
+    counts: { gigs: approved.length, sellers: sellers.length, contracts: db.contracts.length },
+  });
+});
+app.get('/api/categories', publicCache, (req, res) => res.json(CATEGORIES.map(name => ({
   name, gigs: db.gigs.filter(g => g.category === name && g.status === 'approved').length,
 }))));
-app.get('/api/gigs', (req, res) => {
+app.get('/api/gigs', publicCache, (req, res) => {
   const q = clean(req.query.q, 120).toLowerCase();
   const category = clean(req.query.category, 60);
   const sellerId = clean(req.query.sellerId, 80);
@@ -265,13 +378,13 @@ app.get('/api/gigs/:id', wrap(async (req, res) => {
   const g = byId('gigs', req.params.id);
   if (!g || g.status === 'removed') return err(res, 404, 'Gig not found.');
   g.views = (g.views || 0) + 1; await persist('gigs', g);
-  res.json({ gig: gigView(g),
+  res.json({ gig: gigView(g, true),
     reviews: db.reviews.filter(r => r.sellerId === g.ownerId).slice(-10).reverse(),
     related: db.gigs.filter(x => x.id !== g.id && x.category === g.category && x.status === 'approved').slice(0, 3).map(gigView) });
 }));
-app.get('/api/sellers', (req, res) => {
+app.get('/api/sellers', publicCache, (req, res) => {
   const q = clean(req.query.q, 120).toLowerCase();
-  let list = db.users.filter(u => u.role === 'seller' && u.status === 'active').map(publicUser);
+  let list = db.users.filter(u => u.role === 'seller' && u.status === 'active').map(slimSeller);
   if (q) list = list.filter(u => (u.name + ' ' + u.headline + ' ' + u.skills.join(' ')).toLowerCase().includes(q));
   list.sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount);
   res.json({ sellers: list });
@@ -354,7 +467,7 @@ app.post('/api/gigs', auth, requireRole('seller'), wrap(async (req, res) => {
   const g = { id: id(), ...value, ownerId: req.user.id, status: 'approved',
     hue: Math.floor(Math.random() * 360), orders: 0, views: 0, createdAt: now() };
   db.gigs.push(g); await persist('gigs', g);
-  res.status(201).json({ gig: gigView(g) });
+  res.status(201).json({ gig: gigView(g, true) });
 }));
 app.patch('/api/gigs/:id', auth, requireRole('seller'), wrap(async (req, res) => {
   const g = byId('gigs', req.params.id);
@@ -363,7 +476,7 @@ app.patch('/api/gigs/:id', auth, requireRole('seller'), wrap(async (req, res) =>
   const { value, error } = validateGig(req.body || {});
   if (error) return err(res, 400, error);
   Object.assign(g, value); await persist('gigs', g);
-  res.json({ gig: gigView(g) });
+  res.json({ gig: gigView(g, true) });
 }));
 app.delete('/api/gigs/:id', auth, wrap(async (req, res) => {
   const g = byId('gigs', req.params.id);
@@ -395,7 +508,7 @@ app.post('/api/favorites/:gigId', auth, wrap(async (req, res) => {
 }));
 
 /* ---------------- buyer requests & custom offers ---------------- */
-app.get('/api/requests', (req,res)=>res.json({requests:db.requests.filter(r=>r.status==='open').slice().reverse().map(r=>({...r,buyer:publicUser(byId('users',r.buyerId)),offers:db.offers.filter(o=>o.requestId===r.id).length}))}));
+app.get('/api/requests', publicCache, (req,res)=>res.json({requests:db.requests.filter(r=>r.status==='open').slice().reverse().map(r=>({...r,buyer:publicUser(byId('users',r.buyerId)),offers:db.offers.filter(o=>o.requestId===r.id).length}))}));
 app.post('/api/requests', auth, requireRole('buyer'), wrap(async(req,res)=>{
   const title=clean(req.body.title,140),category=clean(req.body.category,60),description=clean(req.body.description,2000);
   const budget=num(req.body.budget,5,100000),deliveryDays=Math.round(num(req.body.deliveryDays,1,90)||7);

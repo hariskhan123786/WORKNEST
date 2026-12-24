@@ -15,7 +15,16 @@ const initials = n => String(n || '?').split(' ').map(x => x[0]).slice(0, 2).joi
 const fmtDate = d => d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const memberSince = d => d ? new Date(d).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : '';
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 3400); }
+const apiCache = new Map(), apiInflight = new Map();
 async function api(path, opts = {}) {
+  const method = opts.method || 'GET';
+  const cacheable = method === 'GET' && !token && /^\/api\/(home|categories|gigs|sellers|requests)/.test(path);
+  if (cacheable) {
+    const hit = apiCache.get(path);
+    if (hit && Date.now() - hit.at < 30000) return hit.data;
+    if (apiInflight.has(path)) return apiInflight.get(path);
+  }
+  const run = (async () => {
   const res = await fetch(path, {
     method: opts.method || 'GET',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -23,7 +32,20 @@ async function api(path, opts = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Request failed. Please try again.');
+  if (cacheable) apiCache.set(path, { at: Date.now(), data });
   return data;
+  })();
+  if (cacheable) { apiInflight.set(path, run); run.finally(() => apiInflight.delete(path)); }
+  return run;
+}
+function skeletonHome() {
+  return `<section class="hero"><div class="heroGrid"><div>
+    <div class="sk skLine w40"></div><div class="sk skTitle"></div><div class="sk skTitle w70"></div>
+    <div class="sk skLine"></div><div class="sk skLine w80"></div><div class="sk skSearch"></div>
+    <div class="skStats">${'<div class="sk skStat"></div>'.repeat(4)}</div></div>
+    <div class="sk skCard"></div></div></section>
+    <section class="section"><div class="wrap"><div class="sk skLine w40"></div>
+    <div class="grid">${'<div class="sk skGig"></div>'.repeat(3)}</div></div></section>`;
 }
 function setSession(t, u) {
   token = t; user = u;
@@ -94,7 +116,7 @@ function gigCard(g) {
     </div></article>`;
 }
 function sellerCard(s) {
-  return `<article class="sellerCard">${avatar(s)}
+  return `<article class="sellerCard">${s.online?'<span class="onlineBadge">● Online</span>':''}${avatar(s)}
     <h3><a href="#/seller/${s.id}">${esc(s.name)}</a></h3>
     <div>${s.sellerLevel ? `<span class="level">${esc(s.sellerLevel)}</span>` : ''}</div>
     <p><b style="color:var(--ink)">${esc(s.headline || 'Freelancer')}</b><br>${esc((s.bio || '').slice(0, 110))}${(s.bio || '').length > 110 ? '…' : ''}</p>
@@ -145,9 +167,24 @@ $('#mobileNav').addEventListener('click', () => $('#mobileNav').classList.add('h
 
 /* ---------- home ---------- */
 async function viewHome() {
-  const [cats, gigData, sellerData, health] = await Promise.all([
-    api('/api/categories'), api('/api/gigs?limit=6'), api('/api/sellers'), api('/api/health'),
-  ]);
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem('wn_home') || 'null'); } catch {}
+  if (cached && cached.data) {
+    renderHome(cached.data);
+    api('/api/home').then(data => {
+      localStorage.setItem('wn_home', JSON.stringify({ at: Date.now(), data }));
+      if (!location.hash || location.hash === '#/') renderHome(data);
+    }).catch(() => {});
+    return;
+  }
+  app.innerHTML = skeletonHome();
+  const data = await api('/api/home');
+  try { localStorage.setItem('wn_home', JSON.stringify({ at: Date.now(), data })); } catch {}
+  renderHome(data);
+}
+function renderHome(home) {
+  const cats = home.categories, gigData = { gigs: home.gigs }, sellerData = { sellers: home.sellers };
+  const health = { counts: home.counts };
   const featured = gigData.gigs[0];
   app.innerHTML = `
   <section class="hero"><div class="heroGrid">
@@ -160,7 +197,7 @@ async function viewHome() {
       <div class="popular"><span>Popular:</span>${['React', 'Logo', 'Flutter', 'SEO', 'Video'].map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${t}</a>`).join('')}</div>
       <div class="heroStats">
         <div><b>${health.counts.gigs}</b><span>Live gigs</span></div>
-        <div><b>${sellerData.sellers.length}</b><span>Freelancers</span></div>
+        <div><b>${health.counts.sellers}</b><span>Freelancers</span></div>
         <div><b>${health.counts.contracts}</b><span>Contracts</span></div>
         <div><b>3</b><span>Packages per gig</span></div>
       </div>
@@ -175,8 +212,8 @@ async function viewHome() {
       <div class="flow"><span>Proposal</span>→<span>Contract</span>→<span>Milestones</span>→<span>Review ✓</span></div>
     </div>` : ''}
   </div></section>
-  <section class="section"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">Categories</p><h2>Explore services</h2></div><a class="btn ghost" href="#/gigs">Browse all gigs →</a></div>
+  <section class="section servicesSection"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">Services</p><h2>Explore services</h2><p class="sectionSub">Development, design, writing, video and more — clear packages, real ratings, milestone-tracked delivery.</p></div><a class="btn ghost" href="#/gigs">Browse all gigs →</a></div>
     <div class="catGrid">${cats.map(c => `<a class="catCard" href="#/gigs?category=${encodeURIComponent(c.name)}">
       <div class="catIcon" style="background:${CAT_COLORS[c.name] || '#eef7f2'}">${CAT_ICONS[c.name] || '✦'}</div>
       <b>${esc(c.name)}</b><p>${c.gigs} gig${c.gigs === 1 ? '' : 's'} available</p></a>`).join('')}</div>
@@ -195,9 +232,9 @@ async function viewHome() {
     <div class="headRow"><div><p class="eyebrow">Featured</p><h2>Popular gigs right now</h2></div><a class="btn ghost" href="#/gigs">See all →</a></div>
     <div class="grid">${gigData.gigs.map(gigCard).join('')}</div>
   </div></section>
-  <section class="section"><div class="wrap">
-    <div class="headRow"><div><p class="eyebrow">Freelancers</p><h2>Top-rated sellers</h2></div><a class="btn ghost" href="#/sellers">All freelancers →</a></div>
-    <div class="grid sellers">${sellerData.sellers.slice(0, 4).map(sellerCard).join('')}</div>
+  <section class="section profilesSection"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">Freelancer profiles</p><h2>Top-rated sellers</h2><p class="sectionSub">Compare level, rating, response time and skills before you send a proposal.</p></div><a class="btn ghost" href="#/sellers">All freelancers →</a></div>
+    <div class="grid sellers">${sellerData.sellers.map(sellerCard).join('')}</div>
   </div></section>
   <section class="section" style="padding-top:0"><div class="wrap"><div class="cta">
     <div><h2>Ready to get work done — or get hired?</h2>
@@ -230,7 +267,7 @@ async function viewGigs(params) {
       <button class="btn small" type="submit">Apply</button>
       <a class="btn small ghost" href="#/gigs">Reset</a>
     </form>
-    <div id="gigResults"><div class="loading">Loading gigs…</div></div>
+    <div id="gigResults"><div class="grid">${'<div class="sk skGig"></div>'.repeat(3)}</div></div>
   </div></section>`;
   const qs = new URLSearchParams({ q: state.q, category: state.category, sort: state.sort, page: state.page, limit: 9 });
   if (state.min) qs.set('min', state.min);
@@ -1211,6 +1248,8 @@ async function router() {
   }
 }
 window.addEventListener('hashchange', router);
+renderAuth();
+router();
 (async () => {
   if (token) {
     try { const d = await api('/api/auth/me'); user = d.user; localStorage.setItem('wn_user', JSON.stringify(user)); }
@@ -1218,7 +1257,6 @@ window.addEventListener('hashchange', router);
   }
   await loadSaved();
   renderAuth();
-  router();
 })();
 
 /* reveal-on-scroll + mobile nav active state */
