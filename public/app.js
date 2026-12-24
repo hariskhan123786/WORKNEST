@@ -77,11 +77,20 @@ async function loadSaved() {
 
 /* ---------- generated artwork (CSS/SVG, no fake logos) ---------- */
 function coverSVG(gig, variant = 0) {
-  const hue = ((gig.hue || 160) + variant * 24) % 360;
+  variant = variant || gig.coverStyle || 0;
+  const hue = ((gig.hue == null ? 160 : gig.hue) + variant * 24) % 360;
   const icon = CAT_ICONS[gig.category] || '✦';
   const cleanTitle = String(gig.title || 'Professional service').replace(/^I will\s+/i, '');
   const words = cleanTitle.split(' ');
-  const line1 = words.slice(0, 3).join(' '), line2 = words.slice(3, 7).join(' ');
+  const lines = []; let cur = '';
+  for (const w of words) {
+    if ((cur + ' ' + w).trim().length > 19 && cur) { lines.push(cur); cur = w; }
+    else cur = (cur + ' ' + w).trim();
+    if (lines.length === 2) break;
+  }
+  if (lines.length < 3 && cur) lines.push(cur);
+  const titleLines = lines.slice(0, 3);
+  const fontSize = titleLines.some(l => l.length > 17) ? 34 : 40;
   const tag = (gig.tags && gig.tags[0]) || gig.category || 'Freelance';
   const uid = `${hue}-${variant}-${Math.abs(cleanTitle.split('').reduce((a,c)=>a+c.charCodeAt(0),0))}`;
   const shapes = {
@@ -98,12 +107,11 @@ function coverSVG(gig, variant = 0) {
     <rect width="640" height="400" fill="url(#g${uid})"/><rect width="640" height="400" fill="url(#dots${uid})"/>
     <circle cx="590" cy="28" r="150" fill="hsla(${hue},90%,72%,.30)"/><circle cx="42" cy="382" r="130" fill="hsla(${(hue+65)%360},90%,70%,.24)"/>
     ${shapes[gig.category] || shapes.Development}
-    <rect x="38" y="38" width="150" height="38" rx="19" fill="rgba(255,255,255,.94)"/><text x="58" y="64" font-family="Inter,system-ui,sans-serif" font-size="17" font-weight="900" fill="#12211b">${icon} ${esc(tag).slice(0,16)}</text>
-    <text x="40" y="142" font-family="Inter,system-ui,sans-serif" font-size="43" font-weight="900" letter-spacing="-1" fill="#ffffff">${esc(line1)}</text>
-    <text x="40" y="190" font-family="Inter,system-ui,sans-serif" font-size="43" font-weight="900" letter-spacing="-1" fill="#f5b942">${esc(line2)}</text>
-    <rect x="42" y="216" width="128" height="8" rx="4" fill="#ffffff"/>
-    <text x="42" y="262" font-family="Inter,system-ui,sans-serif" font-size="21" font-weight="750" fill="rgba(255,255,255,.9)">${esc(gig.category || 'Freelance service')}</text>
-    <rect x="40" y="302" width="238" height="46" rx="23" fill="rgba(8,25,19,.72)"/><text x="62" y="332" font-family="Inter,system-ui,sans-serif" font-size="18" font-weight="850" fill="#ffffff">★ Trusted seller · Fast delivery</text>
+    <rect x="38" y="34" width="170" height="38" rx="19" fill="rgba(255,255,255,.94)"/><text x="56" y="60" font-family="Inter,system-ui,sans-serif" font-size="16" font-weight="900" fill="#12211b">${icon} ${esc(String(tag).slice(0,15))}</text>
+    ${titleLines.map((line,i)=>`<text x="40" y="${128+i*(fontSize+8)}" font-family="Inter,system-ui,sans-serif" font-size="${fontSize}" font-weight="900" letter-spacing="-1" fill="${i===1?'#f5b942':'#ffffff'}">${esc(line)}</text>`).join('')}
+    <rect x="42" y="${140+titleLines.length*(fontSize+8)}" width="110" height="8" rx="4" fill="#ffffff"/>
+    <text x="42" y="${178+titleLines.length*(fontSize+8)}" font-family="Inter,system-ui,sans-serif" font-size="20" font-weight="750" fill="rgba(255,255,255,.92)">${esc(gig.category || 'Freelance service')}</text>
+    <rect x="40" y="330" width="250" height="44" rx="22" fill="rgba(8,25,19,.74)"/><text x="60" y="359" font-family="Inter,system-ui,sans-serif" font-size="17" font-weight="850" fill="#ffffff">★ Trusted seller · Fast delivery</text>
   </svg>`;
 }
 function portfolioSVG(item, i) {
@@ -118,7 +126,7 @@ function gigCard(g) {
   const saved = savedIds.has(g.id);
   return `<article class="gigCard">
     <div class="gigCover"><a href="#/gig/${g.id}">${coverSVG(g)}</a>
-      <button class="saveBtn ${saved ? 'saved' : ''}" data-save="${g.id}" title="${saved ? 'Remove from saved' : 'Save gig'}">${saved ? '♥' : '♡'}</button>
+      <button class="saveBtn ${saved ? 'saved' : ''}" data-save="${g.id}" aria-label="${saved ? 'Remove from saved' : 'Save gig'}" title="${saved ? 'Remove from saved' : 'Save gig'}">${saved ? '♥' : '♡'}</button>
       <span class="catTag">${esc(g.category)}</span>${g.seller&&g.seller.online?'<span class="onlineTag">● Online</span>':''}</div>
     <div class="gigBody">
       <div class="sellerLine">${avatar(g.seller)}
@@ -211,7 +219,7 @@ function renderHome(home) {
       <p class="lead">Buyers hire sellers through clear gigs and packages — proposals become contracts, work is tracked in milestones, and payment releases when you approve.</p>
       <form class="searchBar" id="heroSearch"><input id="heroQ" placeholder="Try “React website”, “logo”, “SEO articles”…"><button class="btn" type="submit">Search</button></form>
       <div class="trustRow"><span>✓ Milestone tracking</span><span>✓ Verified reviews</span><span>✓ Secure contracts</span></div>
-      <div class="popular"><span>Popular:</span>${['React', 'Logo', 'Flutter', 'SEO', 'Video'].map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${t}</a>`).join('')}</div>
+      <div class="popular"><span>Trending:</span>${(home.trending || ['React', 'Logo', 'Flutter', 'SEO', 'Video']).map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>
       <div class="heroStats">
         <div><b>${health.counts.gigs}</b><span>Live gigs</span></div>
         <div><b>${health.counts.sellers}</b><span>Freelancers</span></div>
@@ -255,11 +263,25 @@ function renderHome(home) {
     <div class="headRow"><div><p class="eyebrow">Freelancer profiles</p><h2>Top-rated sellers</h2><p class="sectionSub">Compare level, rating, response time and skills before you send a proposal.</p></div><a class="btn ghost" href="#/sellers">All freelancers →</a></div>
     <div class="grid sellers">${sellerData.sellers.map(sellerCard).join('')}</div>
   </div></section>
+  ${(home.reviews && home.reviews.length) ? `<section class="section alt" style="padding-top:44px;padding-bottom:44px"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">Buyer reviews</p><h2>Work buyers rated highly</h2></div></div>
+    <div class="grid">${home.reviews.map(r => `<article class="reviewCard"><div>${stars(r.rating)}</div><p>“${esc(r.comment)}”</p><small><b>${esc(r.buyerName)}</b> · hired ${esc(r.sellerName)}</small></article>`).join('')}</div>
+  </div></section>` : ''}
+  <div id="recentWrap"></div>
   <section class="section" style="padding-top:0"><div class="wrap"><div class="cta">
     <div><h2>Ready to get work done — or get hired?</h2>
     <p>Join as a Buyer to hire through gigs and milestones, or as a Seller to publish packages and earn from your skills.</p></div>
     <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn accent" href="#/register">Join WorkNest</a><a class="btn ghost" href="#/how">How it works</a></div>
   </div></div></section>`;
+  try {
+    const recent = JSON.parse(localStorage.getItem('wn_recent') || '[]');
+    if (recent.length) $('#recentWrap').innerHTML = `<section class="section" style="padding-top:10px"><div class="wrap">
+      <div class="headRow"><div><p class="eyebrow">Pick up where you left off</p><h2>Recently viewed</h2></div>
+      <button class="btn ghost small" id="clearRecent">Clear</button></div>
+      <div class="recentRow">${recent.slice(0,4).map(r => `<a class="recentCard" href="#/gig/${esc(r.id)}"><span>${coverSVG(r)}</span><b>${esc(r.title)}</b><small>From ${money(r.price)} · ${esc(r.category)}</small></a>`).join('')}</div>
+      </div></section>`;
+    const cr = $('#clearRecent'); if (cr) cr.onclick = () => { localStorage.removeItem('wn_recent'); $('#recentWrap').innerHTML=''; };
+  } catch {}
   $('#heroSearch').addEventListener('submit', e => {
     e.preventDefault();
     location.hash = '#/gigs?q=' + encodeURIComponent($('#heroQ').value.trim());
@@ -270,6 +292,7 @@ function renderHome(home) {
 async function viewGigs(params) {
   const state = { q: params.get('q') || '', category: params.get('category') || 'All',
     sort: params.get('sort') || 'recommended', min: params.get('min') || '', max: params.get('max') || '',
+    online: params.get('online') || '', rating: params.get('rating') || '', delivery: params.get('delivery') || '',
     page: parseInt(params.get('page')) || 1 };
   app.innerHTML = `<section class="section"><div class="wrap">
     <p class="eyebrow">Marketplace</p><h2>Find the right service</h2>
@@ -280,17 +303,24 @@ async function viewGigs(params) {
       <input type="number" id="fMin" placeholder="Min $" min="0" value="${esc(state.min)}">
       <input type="number" id="fMax" placeholder="Max $" min="0" value="${esc(state.max)}">
       <select id="fSort">
-        ${[['recommended', 'Recommended'], ['rating', 'Highest rated'], ['price-low', 'Price: low to high'], ['price-high', 'Price: high to low'], ['newest', 'Newest first']]
+        ${[['recommended', 'Recommended'], ['rating', 'Highest rated'], ['orders', 'Most orders'], ['fastest', 'Fastest delivery'], ['price-low', 'Price: low to high'], ['price-high', 'Price: high to low'], ['newest', 'Newest first']]
           .map(([v, l]) => `<option value="${v}" ${v === state.sort ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
-      <button class="btn small" type="submit">Apply</button>
+      <select id="fRating"><option value="">Any rating</option>${[4,4.5,5].map(r=>`<option value="${r}" ${String(r)===state.rating?'selected':''}>${r}★ & up</option>`).join('')}</select>
+      <select id="fDelivery"><option value="">Any delivery</option>${[2,3,5,7].map(d=>`<option value="${d}" ${String(d)===state.delivery?'selected':''}>Within ${d} days</option>`).join('')}</select>
+      <label class="checkPill"><input type="checkbox" id="fOnline" ${state.online==='1'?'checked':''}> Online sellers</label>
+      <button class="btn small" type="submit">Apply filters</button>
       <a class="btn small ghost" href="#/gigs">Reset</a>
     </form>
+    <div class="quickCats">${['All',...CATEGORIES].map(c=>`<a class="${c===state.category?'active':''}" href="#/gigs${c==='All'?'':'?category='+encodeURIComponent(c)}">${CAT_ICONS[c]||'✦'} ${c}</a>`).join('')}</div>
     <div id="gigResults"><div class="grid">${'<div class="sk skGig"></div>'.repeat(3)}</div></div>
   </div></section>`;
   const qs = new URLSearchParams({ q: state.q, category: state.category, sort: state.sort, page: state.page, limit: 9 });
   if (state.min) qs.set('min', state.min);
   if (state.max) qs.set('max', state.max);
+  if (state.online) qs.set('online', state.online);
+  if (state.rating) qs.set('rating', state.rating);
+  if (state.delivery) qs.set('delivery', state.delivery);
   const data = await api('/api/gigs?' + qs);
   const go = patch => {
     const next = { ...state, ...patch };
@@ -301,7 +331,8 @@ async function viewGigs(params) {
   $('#filters').addEventListener('submit', e => {
     e.preventDefault();
     go({ q: $('#fQ').value.trim(), category: $('#fCat').value, sort: $('#fSort').value,
-      min: $('#fMin').value, max: $('#fMax').value, page: 1 });
+      min: $('#fMin').value, max: $('#fMax').value, rating: $('#fRating').value,
+      delivery: $('#fDelivery').value, online: $('#fOnline').checked ? '1' : '', page: 1 });
   });
   $('#gigResults').innerHTML = data.gigs.length ? `
     <p class="meta" style="margin-bottom:16px">${data.total} gig${data.total === 1 ? '' : 's'} found · page ${data.page} of ${data.pages}</p>
@@ -338,6 +369,11 @@ async function viewSellers(params) {
 /* ---------- gig detail ---------- */
 async function viewGig(id) {
   const { gig, reviews, related } = await api('/api/gigs/' + id);
+  try {
+    const recent = JSON.parse(localStorage.getItem('wn_recent') || '[]').filter(r => r.id !== gig.id);
+    recent.unshift({ id: gig.id, title: gig.title, category: gig.category, price: gig.price, hue: gig.hue, coverStyle: gig.coverStyle, tags: gig.tags });
+    localStorage.setItem('wn_recent', JSON.stringify(recent.slice(0, 8)));
+  } catch {}
   let pkgIndex = 1; // Standard highlighted by default
   let galleryVariant = 0;
   const saved = savedIds.has(gig.id);
@@ -351,7 +387,10 @@ async function viewGig(id) {
           <small>${esc(gig.seller.headline)} · ${esc(gig.seller.location || 'Remote')}</small></div>
           ${gig.seller.sellerLevel ? `<span class="level">${esc(gig.seller.sellerLevel)}</span>` : ''}
           <span style="margin-left:8px">${stars(gig.rating, gig.reviewCount)}</span>
-          <button class="btn small ghost" data-save="${gig.id}" style="margin-left:auto">${saved ? '♥ Saved' : '♡ Save'}</button>
+          <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn small ghost" data-save="${gig.id}">${saved ? '♥ Saved' : '♡ Save'}</button>
+          <button class="btn small ghost" id="shareGig">Share</button>
+          ${user && user.id !== gig.ownerId ? '<button class="btn small ghost" id="reportGig">Report</button>' : ''}</span>
         </div>
         <div class="gallery"><div class="main" id="galleryMain">${coverSVG(gig, 0)}</div>
           <div class="thumbs">${[0, 1, 2].map(v => `<button data-variant="${v}" class="${v === 0 ? 'active' : ''}">${coverSVG(gig, v)}</button>`).join('')}</div>
@@ -384,6 +423,10 @@ async function viewGig(id) {
             <div><span>Response time</span><b>${esc(gig.seller.responseTime || 'within a day')}</b></div>
             <div><span>Member since</span><b>${memberSince(gig.seller.createdAt)}</b></div>
             <div><span>Active gigs</span><b>${gig.seller.activeGigs}</b></div>
+            <div><span>Order completion</span><b>${gig.seller.completionRate || '—'}${gig.seller.completionRate ? '%' : ''}</b></div>
+            <div><span>On-time delivery</span><b>${gig.seller.onTimeRate || '—'}${gig.seller.onTimeRate ? '%' : ''}</b></div>
+            <div><span>Repeat clients</span><b>${gig.seller.repeatClients || 0}</b></div>
+            <div><span>Queue</span><b>${gig.queue || 0} order${(gig.queue||0)===1?'':'s'}</b></div>
           </div>
           <a class="btn ghost block" style="margin-top:18px" href="#/seller/${gig.seller.id}">View full profile</a>
         </div>
@@ -411,8 +454,8 @@ async function viewGig(id) {
         : user && user.role === 'seller' ? `<p class="hint">You are signed in as a Seller. Ordering needs a Buyer account — <a href="#/register" style="color:var(--brand2);font-weight:800">create one</a> to hire.</p>`
         : user && user.role === 'admin' ? `<p class="hint">Admin view — ordering is disabled for admin accounts.</p>`
         : `<form id="orderForm">
-            <label>Your budget (USD)</label><input type="number" id="oBudget" min="5" value="${p.price}" required>
-            <label>Delivery days</label><input type="number" id="oDays" min="1" max="90" value="${p.deliveryDays}" required>
+            <div class="orderSummary"><span>${esc(p.name)} package</span><b id="orderTotal">${money(p.price)}</b>
+            <small>Delivery in ${p.deliveryDays} days · ${p.revisions >= 99 ? 'Unlimited' : p.revisions} revisions · price set by seller</small></div>
             <label>Tell the seller about your project</label>
             <textarea id="oMsg" placeholder="Goals, references, deadline, anything the seller should know…" required></textarea>
             <div id="orderError"></div>
@@ -427,7 +470,6 @@ async function viewGig(id) {
       try {
         await api('/api/proposals', { method: 'POST', body: {
           gigId: gig.id, packageName: p.name,
-          budget: Number($('#oBudget').value), deliveryDays: Number($('#oDays').value),
           message: $('#oMsg').value.trim(), extraIds:[...document.querySelectorAll('[data-extra]:checked')].map(x=>x.dataset.extra),
         } });
         toast('Order request sent! Track it in My Orders.');
@@ -436,7 +478,25 @@ async function viewGig(id) {
     });
   }
   renderOrder();
-  document.addEventListener('change',e=>{if(e.target.matches('[data-extra]')){const total=[...document.querySelectorAll('[data-extra]:checked')].reduce((a,x)=>a+Number(x.dataset.price||0),0);const el=$('#extrasTotal');if(el)el.textContent='Extras total: '+money(total);}});
+  $('#orderPanel').addEventListener('change', e => {
+    if (!e.target.matches('[data-extra]')) return;
+    const total = [...document.querySelectorAll('[data-extra]:checked')].reduce((a,x)=>a+Number(x.dataset.price||0),0);
+    const el = $('#extrasTotal'); if (el) el.textContent = 'Extras total: ' + money(total);
+    const ot = $('#orderTotal'); if (ot) ot.textContent = money(gig.packages[pkgIndex].price + total);
+  });
+  const shareBtn = $('#shareGig');
+  if (shareBtn) shareBtn.onclick = async () => {
+    const url = location.origin + location.pathname + '#/gig/' + gig.id;
+    try { if (navigator.share) await navigator.share({ title: gig.title, url }); else { await navigator.clipboard.writeText(url); toast('Gig link copied.'); } }
+    catch {}
+  };
+  const reportBtn = $('#reportGig');
+  if (reportBtn) reportBtn.onclick = async () => {
+    const reason = prompt('Why are you reporting this gig? (spam, copied work, misleading, contact outside WorkNest…)');
+    if (!reason) return;
+    try { await api('/api/gigs/' + gig.id + '/report', { method: 'POST', body: { reason } }); toast('Report sent. Admin will review this gig.'); }
+    catch (err) { toast(err.message); }
+  };
 }
 
 /* ---------- seller profile ---------- */
@@ -500,7 +560,8 @@ async function viewRequests(){
   </article>`).join(''):emptyState('No open requests','Buyer briefs will appear here.')}</div></div></section>`;
   const form=$('#requestForm'); if(form) form.onsubmit=async e=>{e.preventDefault();try{await api('/api/requests',{method:'POST',body:{title:$('#rTitle').value,category:$('#rCat').value,budget:Number($('#rBudget').value),deliveryDays:Number($('#rDays').value),description:$('#rDesc').value}});toast('Request published. Sellers can now send offers.');router();}catch(err){$('#requestError').innerHTML=`<div class="errorBox">${esc(err.message)}</div>`;}};
   document.querySelectorAll('.offerForm').forEach(f=>f.onsubmit=async e=>{e.preventDefault();try{await api('/api/requests/'+f.dataset.request+'/offers',{method:'POST',body:{price:Number(f.price.value),deliveryDays:Number(f.days.value),message:f.message.value}});toast('Custom offer sent to buyer.');router();}catch(err){toast(err.message);}});
-  document.querySelectorAll('[data-offers]').forEach(b=>b.onclick=async()=>{const d=await api('/api/requests/'+b.dataset.offers+'/offers');$('#offers-'+b.dataset.offers).innerHTML=d.offers.length?d.offers.map(o=>`<div class="note"><b>${esc(o.seller?o.seller.name:'Seller')}</b> · ${money(o.price)} · ${o.deliveryDays} days<br>${esc(o.message)}</div>`).join(''):'<p class="hint">No offers yet.</p>';});
+  document.querySelectorAll('[data-offers]').forEach(b=>b.onclick=async()=>{const d=await api('/api/requests/'+b.dataset.offers+'/offers');$('#offers-'+b.dataset.offers).innerHTML=d.offers.length?d.offers.map(o=>`<div class="note offerCard"><div><b>${esc(o.seller?o.seller.name:'Seller')}</b> ${o.seller?stars(o.seller.rating,o.seller.reviewCount):''} · ${money(o.price)} · ${o.deliveryDays} days ${statusPill(o.status)}<br>${esc(o.message)}</div>${o.status==='pending'?`<button class="btn small" data-accept-offer="${b.dataset.offers}:${o.id}">Accept offer</button>`:''}</div>`).join(''):'<p class="hint">No offers yet.</p>';
+    document.querySelectorAll('[data-accept-offer]').forEach(btn=>btn.onclick=async()=>{const [rid,oid]=btn.dataset.acceptOffer.split(':');if(!confirm('Accept this offer? A contract with a milestone will be created.'))return;try{const r=await api('/api/requests/'+rid+'/offers/'+oid+'/accept',{method:'POST'});toast('Offer accepted — contract created.');location.hash='#/contract/'+r.contract.id;}catch(err){toast(err.message);}});});
 }
 
 /* ---------- how it works ---------- */
@@ -746,22 +807,46 @@ async function viewOrders() {
 async function viewMyGigs() {
   if (!requireAuth()) return;
   if (user.role !== 'seller') { toast('My Gigs is for Seller accounts.'); location.hash = '#/dashboard'; return; }
-  const { gigs } = await api('/api/my/gigs');
-  dashShell('mygigs', 'My gigs', 'Publish, edit or remove your services. New gigs go live immediately.', `
-    <div style="margin-bottom:20px"><a class="btn accent" href="#/create-gig">+ Publish new gig</a></div>
-    ${gigs.length ? `<div class="list">${gigs.map(g => `<div class="rowCard"><div class="top">
-      <div style="display:flex;gap:16px;align-items:center"><div style="width:120px;height:76px;border-radius:12px;overflow:hidden;flex:none">${coverSVG(g)}</div>
+  const { gigs, totals } = await api('/api/my/gigs');
+  const t = totals || { views:0, orders:0, revenue:0, live:0, paused:0 };
+  dashShell('mygigs', 'My gigs', 'Publish, pause, duplicate and track every gig — views, orders, conversion and revenue.', `
+    <div class="statGrid">
+      <div class="statCard"><span>Live gigs</span><b>${t.live}</b><small>${t.paused} paused</small></div>
+      <div class="statCard"><span>Total views</span><b>${t.views.toLocaleString()}</b><small>unique-ish hourly views</small></div>
+      <div class="statCard"><span>Total orders</span><b>${t.orders}</b><small>accepted order requests</small></div>
+      <div class="statCard"><span>Revenue released</span><b>${money(t.revenue)}</b><small>from approved milestones</small></div>
+    </div>
+    <div style="margin-bottom:20px;display:flex;gap:10px;flex-wrap:wrap"><a class="btn accent" href="#/create-gig">+ Publish new gig</a>
+    <a class="btn ghost" href="#/requests">Find buyer requests</a></div>
+    ${gigs.length ? `<div class="list">${gigs.map(g => `<div class="rowCard gigRow"><div class="top">
+      <div class="gigRowMain"><div class="gigRowCover">${coverSVG(g)}</div>
       <div><b><a href="#/gig/${g.id}">${esc(g.title)}</a></b>
-      <div class="meta"><span>${esc(g.category)}</span><span>From <b>${money(g.price)}</b></span>
-      <span>${g.orders || 0} orders</span><span>${g.views || 0} views</span><span>${stars(g.rating, g.reviewCount)}</span></div></div></div>
-      ${statusPill(g.status)}</div>
+      <div class="meta"><span>${esc(g.category)}${g.subcategory ? ' · ' + esc(g.subcategory) : ''}</span><span>From <b>${money(g.price)}</b></span>
+      <span>${g.views || 0} views</span><span>${g.orders || 0} orders</span><span>${g.conversion || 0}% conversion</span>
+      <span>${money(g.revenue || 0)} revenue</span>${g.pendingOrders ? `<span class="pendingBadge">${g.pendingOrders} pending order${g.pendingOrders===1?'':'s'}</span>` : ''}
+      <span>${stars(g.rating, g.reviewCount)}</span></div></div></div>
+      ${statusPill(g.status === 'approved' ? 'live' : g.status)}</div>
       <div class="actions"><a class="btn small ghost" href="#/gig/${g.id}">View</a>
       <a class="btn small" href="#/edit-gig/${g.id}">Edit gig</a>
+      ${g.status === 'approved'
+        ? `<button class="btn small ghost" data-gig-toggle="${g.id}" data-next="paused">Pause</button>`
+        : g.status === 'paused' ? `<button class="btn small" data-gig-toggle="${g.id}" data-next="approved">Resume</button>` : ''}
+      <button class="btn small ghost" data-duplicate-gig="${g.id}">Duplicate</button>
       <button class="btn small danger" data-delete-gig="${g.id}">Delete</button></div></div>`).join('')}</div>`
-      : emptyState('No gigs yet', 'Publish your first gig with Basic, Standard and Premium packages.', '<a class="btn accent" href="#/create-gig">Publish a gig</a>')}`);
+      : emptyState('No gigs yet', 'Publish your first gig with Basic, Standard and Premium packages, extras and FAQs.', '<a class="btn accent" href="#/create-gig">Publish a gig</a>')}`);
   document.querySelectorAll('[data-delete-gig]').forEach(b => b.onclick = async () => {
-    if (!confirm('Delete this gig permanently?')) return;
+    if (!confirm('Delete this gig permanently? Pause it instead if you may relaunch later.')) return;
     try { await api('/api/gigs/' + b.dataset.deleteGig, { method: 'DELETE' }); toast('Gig deleted.'); router(); }
+    catch (err) { toast(err.message); }
+  });
+  document.querySelectorAll('[data-gig-toggle]').forEach(b => b.onclick = async () => {
+    try { await api('/api/gigs/' + b.dataset.gigToggle + '/status', { method: 'PATCH', body: { status: b.dataset.next } });
+      toast(b.dataset.next === 'paused' ? 'Gig paused — hidden from buyers.' : 'Gig is live again.'); router(); }
+    catch (err) { toast(err.message); }
+  });
+  document.querySelectorAll('[data-duplicate-gig]').forEach(b => b.onclick = async () => {
+    try { const d = await api('/api/gigs/' + b.dataset.duplicateGig + '/duplicate', { method: 'POST' });
+      toast('Gig duplicated as paused copy — edit and resume when ready.'); location.hash = '#/edit-gig/' + d.gig.id; }
     catch (err) { toast(err.message); }
   });
 }
@@ -985,8 +1070,20 @@ async function viewProfile() {
   const { user: me } = await api('/api/auth/me');
   user = me; localStorage.setItem('wn_user', JSON.stringify(me));
   const portfolioText = (me.portfolio || []).map(p => `${p.title} | ${p.category}`).join('\n');
+  const completeness = Math.round([
+    me.name, me.location, me.headline, me.bio && me.bio.length > 40,
+    me.role !== 'seller' || (me.skills && me.skills.length >= 3),
+    me.role !== 'seller' || (me.portfolio && me.portfolio.length),
+    me.languages && me.languages.length,
+  ].filter(Boolean).length / 7 * 100);
   dashShell('profile', 'My profile', 'This is what buyers and sellers see about you on WorkNest.', `
-    <div class="panel" style="margin-top:0">
+    <div class="panel completeness" style="margin-top:0">
+      <div class="top" style="display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap"><b>Profile completeness</b><span class="level">${completeness}%</span></div>
+      <div class="progress"><i style="width:${completeness}%"></i></div>
+      <p class="hint">${completeness >= 100 ? 'Complete profile — buyers trust complete profiles more.' : 'Add headline, location, a fuller bio, 3+ skills and portfolio items to reach 100%.'}</p>
+      ${me.role === 'seller' ? `<label class="checkPill" style="margin-top:10px"><input type="checkbox" id="pOnline" ${me.online ? 'checked' : ''}> Show me as online / available for work</label>` : ''}
+    </div>
+    <div class="panel">
       <div class="sellerLine">${avatar(me)}<div><b>${esc(me.name)}</b><small>${esc(me.email)} · ${esc(me.role)} account · member since ${memberSince(me.createdAt)}</small></div>
       ${me.role === 'seller' ? `<a class="btn small ghost" style="margin-left:auto" href="#/seller/${me.id}">View public profile</a>` : ''}</div>
       <form id="profileForm">
@@ -1006,12 +1103,21 @@ async function viewProfile() {
         <div id="profileError"></div>
         <button class="btn" type="submit" style="margin-top:20px">Save profile</button>
       </form>
+    </div>
+    <div class="panel"><h3>Change password</h3>
+      <form id="passwordForm">
+        <div class="formRow"><div><label>Current password</label><input type="password" id="pwCurrent" autocomplete="current-password" required></div>
+        <div><label>New password</label><input type="password" id="pwNew" autocomplete="new-password" minlength="8" required></div></div>
+        <div id="passwordError"></div>
+        <button class="btn ghost" type="submit" style="margin-top:16px">Update password</button>
+      </form>
     </div>`);
   $('#profileForm').addEventListener('submit', async e => {
     e.preventDefault();
     const body = { name: $('#pName').value.trim(), location: $('#pLoc').value.trim(),
       headline: $('#pHeadline').value.trim(), bio: $('#pBio').value.trim() };
     if (me.role === 'seller') {
+      body.online = !!($('#pOnline') && $('#pOnline').checked);
       body.skills = $('#pSkills').value.split(',').map(s => s.trim()).filter(Boolean);
       body.languages = $('#pLangs').value.split(',').map(s => s.trim()).filter(Boolean);
       body.responseTime = $('#pResp').value;
@@ -1026,9 +1132,17 @@ async function viewProfile() {
       toast('Profile saved.');
     } catch (err) { $('#profileError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
   });
+  const pwForm = $('#passwordForm');
+  if (pwForm) pwForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: $('#pwCurrent').value, newPassword: $('#pwNew').value } });
+      pwForm.reset(); toast('Password updated.');
+    } catch (err) { $('#passwordError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  });
 }
 
-/* ---------- gig create / edit wizard (multi-step) ---------- */
+/* ---------- gig create / edit studio (premium multi-step) ---------- */
 async function viewGigEditor(editId) {
   if (!requireAuth()) return;
   if (user.role !== 'seller') { toast('Publishing gigs is for Seller accounts.'); location.hash = '#/dashboard'; return; }
@@ -1038,120 +1152,325 @@ async function viewGigEditor(editId) {
     gig = data.gig;
     if (gig.ownerId !== user.id) { toast('You can only edit your own gigs.'); location.hash = '#/my-gigs'; return; }
   }
-  const draft = {
-    title: gig ? gig.title : '', category: gig ? gig.category : 'Development',
-    description: gig ? gig.description : '', tags: gig ? gig.tags.join(', ') : '',
-    requirements: gig ? gig.requirements : 'Please share your goals, reference links, brand assets and deadline.',
-    packages: gig ? gig.packages.map(p => ({ ...p, features: p.features.join('\n') })) : [
+  const blankDraft = () => ({
+    title: '', category: 'Development', subcategory: '', description: '', tags: '',
+    requirements: 'Please share your goals, reference links, brand assets (logo/colours) and your deadline.',
+    hue: 160, coverStyle: 0,
+    packages: [
       { name: 'Basic', title: 'Starter', price: 50, deliveryDays: 3, revisions: 2, features: 'Core deliverable\nSource files\n2 revisions' },
-      { name: 'Standard', title: 'Growth', price: 100, deliveryDays: 5, revisions: 4, features: 'Everything in Basic\nPriority support\n4 revisions' },
-      { name: 'Premium', title: 'Complete', price: 200, deliveryDays: 7, revisions: 99, features: 'Everything in Standard\nUnlimited revisions\n30 days support' },
+      { name: 'Standard', title: 'Growth', price: 100, deliveryDays: 5, revisions: 4, features: 'Everything in Basic\nPriority support\n4 revisions\nHandover call' },
+      { name: 'Premium', title: 'Complete', price: 200, deliveryDays: 7, revisions: 99, features: 'Everything in Standard\nUnlimited revisions\n30 days support\nFull documentation' },
     ],
-  };
+    extras: [
+      { title: 'Extra-fast delivery', description: 'Priority queue and faster delivery', price: 30, extraDays: -1 },
+      { title: '30 days priority support', description: 'Fast fixes and guidance after delivery', price: 40, extraDays: 0 },
+    ],
+    faqs: [
+      { q: 'What do you need to start?', a: 'Your goals, references, brand assets and deadline. I confirm scope before work begins.' },
+      { q: 'What if I need changes?', a: 'Your package includes revisions, and milestone feedback keeps changes clear and tracked.' },
+    ],
+  });
+  let draft = blankDraft();
+  if (gig) {
+    draft = {
+      title: gig.title, category: gig.category, subcategory: gig.subcategory || '',
+      description: gig.description, tags: (gig.tags || []).join(', '),
+      requirements: gig.requirements, hue: gig.hue == null ? 160 : gig.hue, coverStyle: gig.coverStyle || 0,
+      packages: gig.packages.map(p => ({ ...p, features: (p.features || []).join('\n') })),
+      extras: (gig.extras || []).map(x => ({ title: x.title, description: x.description || '', price: x.price, extraDays: x.extraDays || 0 })),
+      faqs: (gig.faqs || []).map(f => ({ q: f.q, a: f.a })),
+    };
+  } else {
+    try {
+      const saved = JSON.parse(localStorage.getItem('wn_gig_draft') || 'null');
+      if (saved && saved.title) draft = { ...blankDraft(), ...saved };
+    } catch {}
+  }
   let step = 1;
-  const steps = ['Overview', 'Packages', 'Requirements', 'Review & publish'];
+  const steps = ['Overview', 'Packages & extras', 'Requirements & FAQ', 'Review & publish'];
+  const THEMES = [[160,'Emerald'],[210,'Ocean'],[262,'Violet'],[330,'Rose'],[24,'Sunset'],[45,'Gold'],[190,'Teal'],[0,'Crimson']];
   dashShell('mygigs', editId ? 'Edit gig' : 'Publish a gig',
-    'A clear title, three honest packages and good requirements win more orders.', '<div id="wizard"></div>');
+    'Fiverr-style studio: live preview, quality checklist, packages, extras and FAQs — buyers see exactly what you build here.',
+    '<div id="wizard"></div>');
 
+  const tagList = () => draft.tags.split(',').map(t => t.trim()).filter(Boolean);
+  function quality() {
+    const checks = [
+      ['Title starts with “I will” and is specific', /^i will/i.test(draft.title) && draft.title.length >= 30],
+      ['Description explains deliverables (300+ chars)', draft.description.length >= 300],
+      ['At least 3 search tags', tagList().length >= 3],
+      ['Subcategory added', draft.subcategory.trim().length >= 3],
+      ['All packages have features', draft.packages.every(p => String(p.features).split('\n').filter(Boolean).length >= 2)],
+      ['Package prices increase Basic → Premium', draft.packages[0].price <= draft.packages[1].price && draft.packages[1].price <= draft.packages[2].price],
+      ['At least one gig extra', draft.extras.some(x => x.title && x.price >= 5)],
+      ['At least 2 FAQs', draft.faqs.filter(f => f.q && f.a).length >= 2],
+      ['Clear buyer requirements', draft.requirements.trim().length >= 60],
+    ];
+    return { checks, score: Math.round(checks.filter(c => c[1]).length / checks.length * 100) };
+  }
+  function autosave() {
+    if (editId) return;
+    try { localStorage.setItem('wn_gig_draft', JSON.stringify(draft)); } catch {}
+    const el = $('#draftState'); if (el) el.textContent = 'Draft autosaved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function previewHTML() {
+    const q = quality();
+    const pg = { title: draft.title || 'I will build something great for your business', category: draft.category,
+      hue: draft.hue, coverStyle: draft.coverStyle, tags: tagList() };
+    return `<div class="previewCard">
+      <div class="previewCover">${coverSVG(pg)}</div>
+      <div class="previewBody">
+        <div class="sellerLine">${avatar(user)}<div><b>${esc(user.name)}</b><small>${esc(user.headline || 'Seller')}</small></div>
+        <span class="level">${esc(user.sellerLevel || 'Seller')}</span></div>
+        <b class="previewTitle">${esc(pg.title)}</b>
+        <div class="meta"><span>${esc(draft.category)}${draft.subcategory ? ' · ' + esc(draft.subcategory) : ''}</span>
+        <span>★ New gig</span></div>
+        <div class="tags">${tagList().slice(0,4).map(t => `<span>${esc(t)}</span>`).join('') || '<span>Add tags</span>'}</div>
+        <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(draft.packages[0].price || 0)}</span></div>
+        <span class="meta">${draft.packages[0].deliveryDays || 0}-day delivery</span></div>
+      </div></div>
+    <div class="qualityCard">
+      <div class="top"><b>Gig quality</b><span class="qualityScore ${q.score >= 80 ? 'good' : q.score >= 50 ? 'mid' : 'low'}">${q.score}%</span></div>
+      <div class="progress"><i style="width:${q.score}%"></i></div>
+      <ul class="qualityList">${q.checks.map(([label, ok]) => `<li class="${ok ? 'ok' : ''}">${ok ? '✓' : '○'} ${esc(label)}</li>`).join('')}</ul>
+      <p class="hint" id="draftState">${editId ? 'Editing live gig — changes apply on save.' : 'Draft autosaves on this device.'}</p>
+    </div>`;
+  }
+  function refreshPreview() { const el = $('#wizardPreview'); if (el) el.innerHTML = previewHTML(); }
   function collect() {
     const q = s => document.querySelector(s);
-    if (step === 1) {
-      draft.title = q('#wTitle').value.trim(); draft.category = q('#wCat').value;
-      draft.description = q('#wDesc').value.trim(); draft.tags = q('#wTags').value.trim();
-    } else if (step === 2) {
+    if (step === 1 && q('#wTitle')) {
+      draft.title = 'I will ' + q('#wTitle').value.trim().replace(/^i will\s*/i,''); draft.category = q('#wCat').value;
+      draft.subcategory = q('#wSub').value.trim(); draft.description = q('#wDesc').value.trim();
+      draft.tags = q('#wTags').value.trim();
+    } else if (step === 2 && q('#pkgPrice0')) {
       draft.packages = draft.packages.map((p, i) => ({
         name: p.name, title: q(`#pkgTitle${i}`).value.trim(),
         price: Number(q(`#pkgPrice${i}`).value), deliveryDays: Number(q(`#pkgDays${i}`).value),
         revisions: Number(q(`#pkgRev${i}`).value), features: q(`#pkgFeat${i}`).value,
       }));
-    } else if (step === 3) {
+      draft.extras = draft.extras.map((x, i) => q(`#extraTitle${i}`) ? {
+        title: q(`#extraTitle${i}`).value.trim(), description: q(`#extraDesc${i}`).value.trim(),
+        price: Number(q(`#extraPrice${i}`).value), extraDays: Number(q(`#extraDays${i}`).value),
+      } : x).filter(x => x.title || x.price);
+    } else if (step === 3 && q('#wReq')) {
       draft.requirements = q('#wReq').value.trim();
+      draft.faqs = draft.faqs.map((f, i) => q(`#faqQ${i}`) ? {
+        q: q(`#faqQ${i}`).value.trim(), a: q(`#faqA${i}`).value.trim(),
+      } : f).filter(f => f.q || f.a);
     }
+    autosave();
   }
   function validateStep() {
     if (step === 1) {
       if (draft.title.length < 12) return 'Title must be at least 12 characters — start with “I will…”.';
-      if (draft.description.length < 60) return 'Description must be at least 60 characters.';
+      if (draft.description.length < 120) return 'Description must be at least 120 characters — explain deliverables, process and what buyers get.';
+      if (!tagList().length) return 'Add at least one search tag so buyers can find this gig.';
     }
     if (step === 2) {
       for (const p of draft.packages) {
         if (!(p.price >= 5)) return `${p.name} package price must be at least $5.`;
         if (!(p.deliveryDays >= 1)) return `${p.name} package needs delivery days.`;
+        if (!String(p.features).split('\n').filter(Boolean).length) return `${p.name} package needs at least one included feature.`;
       }
       if (!(draft.packages[0].price <= draft.packages[1].price && draft.packages[1].price <= draft.packages[2].price))
         return 'Package prices should increase from Basic to Premium.';
+      for (const x of draft.extras) if (x.title && !(x.price >= 5)) return `Extra “${x.title}” needs a price of at least $5.`;
     }
+    if (step === 3 && draft.requirements.trim().length < 20)
+      return 'Requirements must explain what the buyer should send (at least 20 characters).';
     return '';
   }
+  const counter = (id, max) => `<span class="charCount" id="count-${id}"></span>`;
   function render() {
-    const previewGig = { title: draft.title || 'I will build something great', category: draft.category, hue: gig ? gig.hue : 160 };
     let body = '';
     if (step === 1) body = `
-      <label>Gig title</label><input id="wTitle" maxlength="140" placeholder="I will build a modern responsive React website" value="${esc(draft.title)}">
-      <p class="hint">Start with “I will…” and say exactly what the buyer gets.</p>
-      <div class="formRow"><div><label>Category</label><select id="wCat">
-        ${CATEGORIES.map(c => `<option ${c === draft.category ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
-      <div><label>Tags (comma separated)</label><input id="wTags" placeholder="React, Landing Page, UI" value="${esc(draft.tags)}"></div></div>
-      <label>Description</label><textarea id="wDesc" rows="7" placeholder="What is included, your process, what makes this gig worth ordering…">${esc(draft.description)}</textarea>
-      <label>Gig cover preview</label><div style="border-radius:16px;overflow:hidden;max-width:520px">${coverSVG(previewGig)}</div>
-      <p class="hint">WorkNest generates your cover artwork from your title and category.</p>`;
-    else if (step === 2) body = draft.packages.map((p, i) => `
-      <div class="pkgEditor"><h4>${esc(p.name)} package</h4>
-        <div class="formRow"><div><label>Package name</label><input id="pkgTitle${i}" value="${esc(p.title)}" placeholder="Starter"></div>
-        <div><label>Price (USD)</label><input type="number" id="pkgPrice${i}" min="5" value="${p.price}"></div></div>
+      <div class="studioHead"><span class="stepBadge">Step 1 of 4</span><h3>Overview — what are you selling?</h3>
+      <p>Buyers decide in seconds. A specific title, right category and searchable tags win the click.</p></div>
+      <label>Gig title ${counter('wTitle',140)}</label>
+      <div class="titleWrap"><span>I will</span><input id="wTitle" maxlength="140" placeholder="build a modern responsive React website for your business" value="${esc(draft.title.replace(/^i will\s*/i,''))}"></div>
+      <p class="hint">Say exactly what the buyer gets. Example: “I will design a memorable logo and complete brand identity”.</p>
+      <label>Category</label>
+      <div class="catPick">${CATEGORIES.map(c => `<button type="button" data-cat="${esc(c)}" class="${c===draft.category?'active':''}">
+        <span style="background:${CAT_COLORS[c]}">${CAT_ICONS[c]}</span>${esc(c)}</button>`).join('')}</div>
+      <input type="hidden" id="wCat" value="${esc(draft.category)}">
+      <div class="formRow"><div><label>Subcategory</label><input id="wSub" maxlength="60" placeholder="e.g. Landing Pages, Logo Design, SEO Articles" value="${esc(draft.subcategory)}"></div>
+      <div><label>Search tags (comma separated, max 8)</label><input id="wTags" placeholder="React, Landing Page, UI Design" value="${esc(draft.tags)}"></div></div>
+      <div class="tagPreview" id="tagPreview"></div>
+      <label>Description ${counter('wDesc',4000)}</label>
+      <div class="templateRow"><span>Insert section:</span>
+        ${['What you get','My process','Why choose me','Deliverables'].map(t => `<button type="button" class="chipBtn" data-template="${t}">+ ${t}</button>`).join('')}</div>
+      <textarea id="wDesc" rows="9" maxlength="4000" placeholder="What is included, your process, experience, and what makes this gig worth ordering…">${esc(draft.description)}</textarea>
+      <label>Cover theme</label>
+      <div class="themeRow">${THEMES.map(([h,name]) => `<button type="button" data-hue="${h}" title="${name}" aria-label="${name} cover theme"
+        class="themeSwatch ${draft.hue===h?'active':''}" style="background:linear-gradient(135deg,hsl(${h},68%,36%),hsl(${(h+60)%360},62%,18%))"></button>`).join('')}
+        <span class="hint">Cover artwork is generated from your title, category and theme — no upload needed.</span></div>
+      <label>Cover style</label>
+      <div class="styleRow">${[0,1,2].map(v => `<button type="button" data-cover-style="${v}" class="${draft.coverStyle===v?'active':''}">Style ${v+1}</button>`).join('')}</div>`;
+    else if (step === 2) body = `
+      <div class="studioHead"><span class="stepBadge">Step 2 of 4</span><h3>Packages & extras — price it clearly</h3>
+      <p>Three packages help buyers self-select. Standard is highlighted on your gig page — make it your best value.</p></div>
+      <div class="pkgGrid">${draft.packages.map((p, i) => `
+      <div class="pkgEditor ${i===1?'featured':''}">${i===1?'<span class="pkgBadge">Most popular</span>':''}
+        <h4>${esc(p.name)}</h4>
+        <label>Package name</label><input id="pkgTitle${i}" value="${esc(p.title)}" placeholder="Starter">
+        <label>Price (USD)</label>
+        <div class="moneyWrap"><span>$</span><input type="number" id="pkgPrice${i}" min="5" step="1" value="${p.price}"></div>
+        <p class="hint earnHint" id="earn${i}"></p>
         <div class="formRow"><div><label>Delivery days</label><input type="number" id="pkgDays${i}" min="1" max="90" value="${p.deliveryDays}"></div>
-        <div><label>Revisions (99 = unlimited)</label><input type="number" id="pkgRev${i}" min="0" max="99" value="${p.revisions}"></div></div>
-        <label>What is included (one feature per line)</label>
-        <textarea id="pkgFeat${i}" rows="4">${esc(p.features)}</textarea></div>`).join('');
+        <div><label>Revisions</label><select id="pkgRev${i}">${[0,1,2,3,4,5,99].map(r=>`<option value="${r}" ${Number(p.revisions)===r?'selected':''}>${r===99?'Unlimited':r}</option>`).join('')}</select></div></div>
+        <label>Included features (one per line)</label>
+        <textarea id="pkgFeat${i}" rows="5" placeholder="Core deliverable&#10;Source files&#10;Handover call">${esc(p.features)}</textarea>
+      </div>`).join('')}</div>
+      <div class="studioSub"><div><h4>Gig extras</h4><p>Optional add-ons buyers tick at checkout — extra income per order.</p></div>
+      <button type="button" class="btn small ghost" id="addExtra">+ Add extra</button></div>
+      <div id="extrasList">${draft.extras.map((x, i) => `
+        <div class="extraEditor">
+          <div class="formRow"><div><label>Extra title</label><input id="extraTitle${i}" value="${esc(x.title)}" placeholder="Extra-fast delivery"></div>
+          <div><label>Price (USD)</label><div class="moneyWrap"><span>$</span><input type="number" id="extraPrice${i}" min="5" value="${x.price}"></div></div></div>
+          <div class="formRow"><div><label>Description</label><input id="extraDesc${i}" value="${esc(x.description)}" placeholder="What the buyer gets"></div>
+          <div><label>Delivery change (days)</label><input type="number" id="extraDays${i}" min="-7" max="30" value="${x.extraDays}">
+          <p class="hint">Negative = faster delivery.</p></div></div>
+          <button type="button" class="btn small danger" data-remove-extra="${i}">Remove extra</button>
+        </div>`).join('') || '<p class="hint">No extras yet — add one to increase order value.</p>'}</div>`;
     else if (step === 3) body = `
-      <label>Requirements — what do you need from the buyer before starting?</label>
-      <textarea id="wReq" rows="6" placeholder="Goals, reference links, brand assets, deadline…">${esc(draft.requirements)}</textarea>
-      <p class="hint">Clear requirements mean fewer revision rounds and faster delivery.</p>`;
-    else body = `
-      <div style="border-radius:16px;overflow:hidden;max-width:520px;margin-bottom:18px">${coverSVG(previewGig)}</div>
-      <h3 style="font-size:22px">${esc(draft.title)}</h3>
-      <div class="meta"><span>${esc(draft.category)}</span><span>Tags: ${esc(draft.tags || '—')}</span></div>
-      <p style="line-height:1.7;color:#3d4f45;white-space:pre-line">${esc(draft.description)}</p>
+      <div class="studioHead"><span class="stepBadge">Step 3 of 4</span><h3>Requirements & FAQ — start without delays</h3>
+      <p>Tell buyers exactly what to send. Clear requirements mean fewer revisions and faster delivery.</p></div>
+      <label>What do you need from the buyer before starting? ${counter('wReq',1000)}</label>
+      <div class="templateRow"><span>Quick add:</span>
+        ${['Brand assets (logo/colours)','Reference links you like','Your deadline','Login/access details if needed','Target audience'].map(t => `<button type="button" class="chipBtn" data-req-add="${esc(t)}">+ ${esc(t)}</button>`).join('')}</div>
+      <textarea id="wReq" rows="6" maxlength="1000" placeholder="Goals, reference links, brand assets, deadline…">${esc(draft.requirements)}</textarea>
+      <div class="studioSub"><div><h4>Frequently asked questions</h4><p>Answer objections before buyers message you.</p></div>
+      <button type="button" class="btn small ghost" id="addFaq">+ Add FAQ</button></div>
+      <div id="faqList">${draft.faqs.map((f, i) => `
+        <div class="extraEditor">
+          <label>Question</label><input id="faqQ${i}" value="${esc(f.q)}" placeholder="Can you match my brand style?">
+          <label>Answer</label><textarea id="faqA${i}" rows="3" placeholder="Yes — share your logo, colours and examples…">${esc(f.a)}</textarea>
+          <button type="button" class="btn small danger" data-remove-faq="${i}">Remove FAQ</button>
+        </div>`).join('') || '<p class="hint">No FAQs yet.</p>'}</div>`;
+    else {
+      const q = quality();
+      body = `
+      <div class="studioHead"><span class="stepBadge">Step 4 of 4</span><h3>Review & publish</h3>
+      <p>This is how buyers will see your gig. Quality score <b>${q.score}%</b>${q.score < 80 ? ' — improve the checklist items on the right for more orders.' : ' — strong gig, ready to publish.'}</p></div>
+      <h3 style="font-size:23px">${esc(draft.title)}</h3>
+      <div class="meta"><span>${esc(draft.category)}${draft.subcategory ? ' · ' + esc(draft.subcategory) : ''}</span><span>Tags: ${esc(draft.tags || '—')}</span></div>
+      <p style="line-height:1.75;color:#3d4f45;white-space:pre-line;margin:16px 0">${esc(draft.description)}</p>
       <div style="overflow-x:auto"><table class="compareTable">
         <tr><th></th>${draft.packages.map(p => `<th>${esc(p.name)}<br><small>${esc(p.title)}</small></th>`).join('')}</tr>
         <tr><td><b>Price</b></td>${draft.packages.map(p => `<td><b>${money(p.price)}</b></td>`).join('')}</tr>
+        <tr><td><b>You earn*</b></td>${draft.packages.map(p => `<td>${money(Math.round(p.price * 0.8))}</td>`).join('')}</tr>
         <tr><td><b>Delivery</b></td>${draft.packages.map(p => `<td>${p.deliveryDays} days</td>`).join('')}</tr>
         <tr><td><b>Revisions</b></td>${draft.packages.map(p => `<td>${p.revisions >= 99 ? 'Unlimited' : p.revisions}</td>`).join('')}</tr>
         <tr><td><b>Includes</b></td>${draft.packages.map(p => `<td style="text-align:left">${String(p.features).split('\n').filter(Boolean).map(f => '✓ ' + esc(f.trim())).join('<br>')}</td>`).join('')}</tr>
       </table></div>
-      <p class="hint" style="margin-top:14px"><b>Requirements:</b> ${esc(draft.requirements)}</p>`;
+      <p class="hint">*Estimated after a 20% platform service fee, for planning only. Payments currently release as milestone tracking.</p>
+      ${draft.extras.filter(x=>x.title).length ? `<h4 style="margin-top:20px">Extras</h4>${draft.extras.filter(x=>x.title).map(x=>`<div class="note"><b>${esc(x.title)}</b> · +${money(x.price)}<br>${esc(x.description)}</div>`).join('')}` : ''}
+      ${draft.faqs.filter(f=>f.q).length ? `<h4 style="margin-top:20px">FAQs</h4>${draft.faqs.filter(f=>f.q).map(f=>`<details class="faq"><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}` : ''}
+      <p class="hint" style="margin-top:16px"><b>Requirements:</b> ${esc(draft.requirements)}</p>
+      <label class="checkPill" style="margin-top:16px"><input type="checkbox" id="publishConfirm"> I confirm this is my own work, pricing is honest, and I will deliver as described.</label>`;
+    }
     $('#wizard').innerHTML = `
-      <div class="stepsBar">${steps.map((s, i) => `<div class="${i + 1 <= step ? 'on' : ''}"><i></i>${i + 1}. ${s}</div>`).join('')}</div>
-      <div class="panel" style="margin-top:0">${body}<div id="wizardError"></div>
-        <div class="actions" style="margin-top:24px">
-          ${step > 1 ? '<button class="btn ghost" id="wBack">← Back</button>' : ''}
-          ${step < 4 ? '<button class="btn" id="wNext">Continue →</button>'
-            : `<button class="btn accent" id="wPublish">${editId ? 'Save changes' : 'Publish gig'}</button>`}
-        </div></div>`;
-    const back = $('#wBack'), next = $('#wNext'), pub = $('#wPublish');
+      <div class="stepsBar studioSteps">${steps.map((s, i) => `<button type="button" data-step="${i+1}" class="${i + 1 <= step ? 'on' : ''} ${i+1===step?'current':''}"><i></i>${i + 1}. ${s}</button>`).join('')}</div>
+      <div class="studioGrid">
+        <div class="panel studioPanel">${body}<div id="wizardError"></div>
+          <div class="actions studioActions">
+            ${step > 1 ? '<button class="btn ghost" id="wBack">← Back</button>' : '<span></span>'}
+            ${!editId ? '<button class="btn ghost" id="wClearDraft">Clear draft</button>' : ''}
+            ${step < 4 ? '<button class="btn" id="wNext">Continue →</button>'
+              : `<button class="btn accent" id="wPublish">${editId ? 'Save changes' : '🚀 Publish gig'}</button>`}
+          </div></div>
+        <aside class="studioPreview"><p class="eyebrow">Live preview</p><div id="wizardPreview"></div></aside>
+      </div>`;
+    refreshPreview();
+    bindStep();
+  }
+  function bindStep() {
+    const q = s => document.querySelector(s);
+    document.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
+      const target = Number(b.dataset.step);
+      collect();
+      if (target > step) { const problem = validateStep(); if (problem) { $('#wizardError').innerHTML = `<div class="errorBox">${esc(problem)}</div>`; return; } }
+      step = target; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    const back = $('#wBack'), next = $('#wNext'), pub = $('#wPublish'), clear = $('#wClearDraft');
     if (back) back.onclick = () => { collect(); step--; render(); };
     if (next) next.onclick = () => {
       collect();
       const problem = validateStep();
       if (problem) { $('#wizardError').innerHTML = `<div class="errorBox">${esc(problem)}</div>`; return; }
-      step++; render();
+      step++; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    if (clear) clear.onclick = () => {
+      if (!confirm('Clear the saved draft and start again?')) return;
+      localStorage.removeItem('wn_gig_draft'); draft = blankDraft(); step = 1; render();
     };
     if (pub) pub.onclick = async () => {
-      pub.disabled = true;
-      const payload = { title: draft.title, category: draft.category, description: draft.description,
-        tags: draft.tags.split(',').map(t => t.trim()).filter(Boolean), requirements: draft.requirements,
+      if (!$('#publishConfirm').checked) {
+        $('#wizardError').innerHTML = '<div class="errorBox">Please confirm the gig is your own work and pricing is honest.</div>'; return;
+      }
+      pub.disabled = true; pub.textContent = 'Publishing…';
+      const payload = { title: draft.title, category: draft.category, subcategory: draft.subcategory,
+        description: draft.description, hue: draft.hue, coverStyle: draft.coverStyle,
+        tags: tagList(), requirements: draft.requirements,
+        extras: draft.extras.filter(x => x.title && x.price >= 5),
+        faqs: draft.faqs.filter(f => f.q && f.a),
         packages: draft.packages.map(p => ({ ...p, features: String(p.features).split('\n').map(f => f.trim()).filter(Boolean) })) };
       try {
         const d = editId
           ? await api('/api/gigs/' + editId, { method: 'PATCH', body: payload })
           : await api('/api/gigs', { method: 'POST', body: payload });
+        if (!editId) localStorage.removeItem('wn_gig_draft');
         toast(editId ? 'Gig updated.' : 'Gig published — it is live now!');
         location.hash = '#/gig/' + d.gig.id;
       } catch (err) {
         $('#wizardError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`;
-        pub.disabled = false;
+        pub.disabled = false; pub.textContent = editId ? 'Save changes' : '🚀 Publish gig';
       }
     };
+    // live updates
+    const live = () => { collect(); refreshPreview(); updateCounts(); };
+    document.querySelectorAll('#wizard input, #wizard textarea, #wizard select').forEach(el => {
+      el.addEventListener('input', live); el.addEventListener('change', live);
+    });
+    function updateCounts() {
+      [['wTitle',140],['wDesc',4000],['wReq',1000]].forEach(([id,max]) => {
+        const input = document.getElementById(id), el = document.getElementById('count-' + id);
+        if (input && el) el.textContent = input.value.length + ' / ' + max;
+      });
+      const tp = $('#tagPreview');
+      if (tp) tp.innerHTML = tagList().map(t => `<span>${esc(t)}</span>`).join('');
+      draft.packages.forEach((p,i) => { const el = document.getElementById('earn'+i);
+        if (el) el.textContent = 'You earn ≈ ' + money(Math.round((p.price||0)*0.8)) + ' after 20% service fee'; });
+    }
+    updateCounts();
+    document.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => {
+      collect(); draft.category = b.dataset.cat; render();
+    });
+    document.querySelectorAll('[data-hue]').forEach(b => b.onclick = () => { collect(); draft.hue = Number(b.dataset.hue); render(); });
+    document.querySelectorAll('[data-cover-style]').forEach(b => b.onclick = () => { collect(); draft.coverStyle = Number(b.dataset.coverStyle); render(); });
+    document.querySelectorAll('[data-template]').forEach(b => b.onclick = () => {
+      const ta = $('#wDesc'); if (!ta) return;
+      const sections = {
+        'What you get': '\n\nWHAT YOU GET\n• \n• \n• ',
+        'My process': '\n\nMY PROCESS\n1. Discovery — we agree goals and references\n2. First draft — you review and comment\n3. Refinement — revisions until it is right\n4. Delivery — final files plus handover notes',
+        'Why choose me': '\n\nWHY CHOOSE ME\n• Clear communication and fast replies\n• Milestone-tracked delivery on WorkNest\n• Revisions included in every package',
+        'Deliverables': '\n\nDELIVERABLES\n• Final files in agreed formats\n• Source files (Standard/Premium)\n• Handover notes',
+      };
+      ta.value = (ta.value.trim() + (sections[b.dataset.template] || '')).trim();
+      live(); ta.focus();
+    });
+    document.querySelectorAll('[data-req-add]').forEach(b => b.onclick = () => {
+      const ta = $('#wReq'); if (!ta) return;
+      if (!ta.value.includes(b.dataset.reqAdd)) ta.value = (ta.value.trim() + '\n• ' + b.dataset.reqAdd).trim();
+      live();
+    });
+    const addExtra = $('#addExtra');
+    if (addExtra) addExtra.onclick = () => { collect(); if (draft.extras.length >= 6) return toast('Maximum 6 extras.'); draft.extras.push({ title:'', description:'', price:25, extraDays:0 }); render(); };
+    document.querySelectorAll('[data-remove-extra]').forEach(b => b.onclick = () => { collect(); draft.extras.splice(Number(b.dataset.removeExtra),1); render(); });
+    const addFaq = $('#addFaq');
+    if (addFaq) addFaq.onclick = () => { collect(); if (draft.faqs.length >= 8) return toast('Maximum 8 FAQs.'); draft.faqs.push({ q:'', a:'' }); render(); };
+    document.querySelectorAll('[data-remove-faq]').forEach(b => b.onclick = () => { collect(); draft.faqs.splice(Number(b.dataset.removeFaq),1); render(); });
   }
   render();
 }
@@ -1162,7 +1481,7 @@ async function viewAdmin(tab = 'overview') {
   if (user.role !== 'admin') { toast('Admin dashboard is for admin accounts only.'); location.hash = '#/dashboard'; return; }
   const { stats } = await api('/api/admin/stats');
   dashShell('admin', 'Admin dashboard', `Platform overview · database mode: ${stats.dbMode}`, `
-    <div class="tabs">${[['overview', 'Overview'], ['users', 'Users'], ['gigs', 'Gig moderation'], ['proposals', 'Proposals'], ['contracts', 'Contracts']]
+    <div class="tabs">${[['overview', 'Overview'], ['users', 'Users'], ['gigs', 'Gig moderation'], ['reports', 'Reports' + (stats.openReports ? ' (' + stats.openReports + ')' : '')], ['proposals', 'Proposals'], ['contracts', 'Contracts']]
       .map(([k, l]) => `<button data-admin-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="adminContent"><div class="loading">Loading…</div></div>`);
   document.querySelectorAll('[data-admin-tab]').forEach(b => b.onclick = () => viewAdmin(b.dataset.adminTab));
@@ -1177,6 +1496,7 @@ async function viewAdmin(tab = 'overview') {
       <div class="statCard"><span>Contracts</span><b>${stats.contracts}</b><small>${stats.activeContracts} active · ${stats.completedContracts} completed</small></div>
       <div class="statCard"><span>Revenue volume</span><b>${money(stats.revenueVolume)}</b><small>released milestone value</small></div>
       <div class="statCard"><span>Reviews</span><b>${stats.reviews}</b></div>
+      <div class="statCard"><span>Open reports</span><b>${stats.openReports || 0}</b><small>gigs reported by users</small></div>
       <div class="statCard"><span>Database</span><b style="font-size:21px">${esc(stats.dbMode)}</b><small>${stats.dbMode === 'postgres' ? 'permanent storage' : 'demo memory — set DATABASE_URL for permanence'}</small></div>
     </div>`;
   } else if (tab === 'users') {
@@ -1212,6 +1532,21 @@ async function viewAdmin(tab = 'overview') {
     document.querySelectorAll('[data-gig-status]').forEach(b => b.onclick = async () => {
       try { await api('/api/admin/gigs/' + b.dataset.gigStatus, { method: 'PATCH', body: { status: b.dataset.status } });
         toast('Gig is now ' + b.dataset.status + '.'); viewAdmin('gigs'); }
+      catch (err) { toast(err.message); }
+    });
+  } else if (tab === 'reports') {
+    const { reports } = await api('/api/admin/reports');
+    box.innerHTML = reports.length ? `<div class="list">${reports.map(r => `<div class="rowCard"><div class="top">
+      <div><b><a href="#/gig/${r.gigId}">${esc(r.gigTitle)}</a></b>
+      <p>${esc(r.reason)}</p><div class="meta"><span>Reported by ${esc(r.reporterName)}</span><span>${fmtDate(r.createdAt)}</span></div></div>
+      ${statusPill(r.status)}</div>
+      ${r.status === 'open' ? `<div class="actions"><button class="btn small" data-report="${r.id}" data-status="resolved">Resolve</button>
+      <button class="btn small ghost" data-report="${r.id}" data-status="dismissed">Dismiss</button></div>` : ''}
+      </div>`).join('')}</div>`
+      : emptyState('No reports', 'User-reported gigs will appear here for moderation.');
+    document.querySelectorAll('[data-report]').forEach(b => b.onclick = async () => {
+      try { await api('/api/admin/reports/' + b.dataset.report, { method: 'PATCH', body: { status: b.dataset.status } });
+        toast('Report ' + b.dataset.status + '.'); viewAdmin('reports'); }
       catch (err) { toast(err.message); }
     });
   } else if (tab === 'proposals') {
@@ -1282,7 +1617,7 @@ router();
 /* reveal-on-scroll + mobile nav active state */
 const revealIO = ('IntersectionObserver' in window) ? new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');revealIO.unobserve(e.target)}}),{threshold:.08}) : null;
 function enhancePage(){
-  document.querySelectorAll('.section,.hero,.gigCard,.sellerCard,.catCard,.stepCard,.rowCard,.panel,.statCard').forEach((el,i)=>{el.classList.add('reveal');el.style.transitionDelay=Math.min(i%6,5)*45+'ms'; if(revealIO) revealIO.observe(el); else el.classList.add('in');});
+  document.querySelectorAll('.gigCard,.sellerCard,.catCard,.stepCard,.reviewCard,.recentCard').forEach((el,i)=>{el.classList.add('reveal');el.style.transitionDelay=Math.min(i%6,5)*45+'ms'; if(revealIO) revealIO.observe(el); else el.classList.add('in');});
   const h=location.hash||'#/';
   document.querySelectorAll('.bottomNav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')===h || (h.startsWith('#/gig')&&a.getAttribute('href')==='#/gigs')));
 }

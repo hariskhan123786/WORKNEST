@@ -56,6 +56,9 @@ create table if not exists worknest_favorites (
 create table if not exists worknest_requests (
   id text primary key, data jsonb not null, created_at timestamptz default now()
 );
+create table if not exists worknest_reports (
+  id text primary key, data jsonb not null, created_at timestamptz default now()
+);
 create table if not exists worknest_offers (
   id text primary key, data jsonb not null, created_at timestamptz default now()
 );

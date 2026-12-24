@@ -11,12 +11,14 @@ app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"});next();});
 app.use(express.json({ limit: '256kb' }));
-app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: '1h', etag: true, setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400') }));
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+app.use((e, req, res, next) => { if (e && (e.type === 'entity.parse.failed' || e.type === 'entity.too.large')) return res.status(e.status || 400).json({ error: e.type === 'entity.too.large' ? 'Request is too large.' : 'Invalid request data.' }); next(e); });
+app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: 0, etag: true, setHeaders: (res, filePath) => res.setHeader('Cache-Control', filePath.endsWith('logo.svg') ? 'public, max-age=86400, stale-while-revalidate=604800' : 'public, max-age=0, must-revalidate') }));
 app.set('etag', 'strong');
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
-const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites', 'requests', 'offers'];
+const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites', 'requests', 'offers', 'reports'];
 let db = Object.fromEntries(COLLECTIONS.map(c => [c, []]));
 let dbMode = 'memory';
 let pool = null;
@@ -318,9 +320,9 @@ function gigView(g, fullFlag) {
   const st = userStats(), rs = st.gigReviews[g.id] || [];
   const sellerView = full ? publicUser(seller) : slimSeller(seller);
   const base = full ? { ...g } : (() => { const { description, requirements, extras, faqs, packages, ...rest } = g; return rest; })();
-  return { ...base, seller: sellerView,
+  return { ...base, deliveryDays: g.packages && g.packages[0] ? g.packages[0].deliveryDays : null, seller: sellerView,
     rating: rs.length ? st.avg(rs) : (sellerView ? sellerView.rating : 0),
-    reviewCount: rs.length };
+    reviewCount: rs.length || (sellerView ? sellerView.reviewCount || 0 : 0) };
 }
 async function notify(userId, text, link = '') {
   const n = { id: id(), userId, text, link, read: false, createdAt: now() };
@@ -408,15 +410,31 @@ const rlBuckets=new Map();
 function rateLimit(max,windowMs){return(req,res,next)=>{const k=req.ip+':'+req.path,nowMs=Date.now();let b=rlBuckets.get(k);if(!b||nowMs>b.reset){b={count:0,reset:nowMs+windowMs};rlBuckets.set(k,b);}if(++b.count>max)return err(res,429,'Too many attempts. Please wait a few minutes and try again.');next();};}
 setInterval(()=>{const n=Date.now();for(const[k,b]of rlBuckets)if(n>b.reset)rlBuckets.delete(k);},60000).unref?.();
 
+const CONTACT_RE = /([\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d\s().-]{8,}\d|whatsapp|telegram|wa\.me|t\.me\/|instagram\.com|facebook\.com)/i;
+const hasContactInfo = (...texts) => texts.some(t => CONTACT_RE.test(String(t || '')));
+async function optionalViewer(req) {
+  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!raw) return null;
+  if (supabaseAuthOn() && raw.split('.').length === 3) { try { return await userFromSupabaseToken(raw); } catch { return null; } }
+  const payload = readToken(raw);
+  return payload ? byId('users', payload.id) : null;
+}
+const sellerActive = g => { const o = byId('users', g.ownerId); return o && o.status === 'active'; };
+/* general write rate limit (auth routes have stricter limits) */
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.path.startsWith('/auth/')) return next();
+  return rateLimit(req.path.includes('/messages') ? 60 : 90, 15 * 60 * 1000)(req, res, next);
+});
 /* ---------------- health / discovery ---------------- */
 app.get('/api/health', (req, res) => res.json({
   ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres', authMode: supabaseAuthOn() ? 'supabase' : 'local',
   counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length },
   time: now(),
 }));
+const viewThrottle = new Map();
 const publicCache = (req, res, next) => { res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120'); next(); };
 app.get('/api/home', publicCache, (req, res) => {
-  const approved = db.gigs.filter(g => g.status === 'approved');
+  const approved = db.gigs.filter(g => g.status === 'approved' && sellerActive(g));
   const featured = approved.map(g => gigView(g))
     .sort((a, b) => (b.orders + b.rating * 10) - (a.orders + a.rating * 10)).slice(0, 6);
   const sellers = db.users.filter(u => u.role === 'seller' && u.status === 'active')
@@ -425,10 +443,12 @@ app.get('/api/home', publicCache, (req, res) => {
     categories: CATEGORIES.map(name => ({ name, gigs: approved.filter(g => g.category === name).length })),
     gigs: featured, sellers: sellers.slice(0, 4),
     counts: { gigs: approved.length, sellers: sellers.length, contracts: db.contracts.length },
+    reviews: db.reviews.slice().sort((a,b)=>b.rating-a.rating).slice(0,3).map(r=>({buyerName:r.buyerName,rating:r.rating,comment:r.comment,sellerName:(byId('users',r.sellerId)||{}).name||'Seller'})),
+    trending: ['React website','Logo design','Flutter app','SEO articles','Short-form video','REST API'],
   });
 });
 app.get('/api/categories', publicCache, (req, res) => res.json(CATEGORIES.map(name => ({
-  name, gigs: db.gigs.filter(g => g.category === name && g.status === 'approved').length,
+  name, gigs: db.gigs.filter(g => g.category === name && g.status === 'approved' && sellerActive(g)).length,
 }))));
 app.get('/api/gigs', publicCache, (req, res) => {
   const q = clean(req.query.q, 120).toLowerCase();
@@ -438,17 +458,25 @@ app.get('/api/gigs', publicCache, (req, res) => {
   const sort = clean(req.query.sort, 30) || 'recommended';
   const page = Math.max(1, parseInt(req.query.page) || 1);
   const limit = Math.min(24, Math.max(1, parseInt(req.query.limit) || 9));
-  let list = db.gigs.filter(g => g.status === 'approved');
+  const onlineOnly = req.query.online === '1';
+  const minRating = num(req.query.rating, 0, 5);
+  const maxDelivery = num(req.query.delivery, 1, 90);
+  let list = db.gigs.filter(g => g.status === 'approved' && sellerActive(g));
+  if (onlineOnly) list = list.filter(g => { const o = byId('users', g.ownerId); return o && o.online; });
+  if (maxDelivery != null) list = list.filter(g => g.packages && g.packages[0] && g.packages[0].deliveryDays <= maxDelivery);
   if (category && category !== 'All') list = list.filter(g => g.category === category);
   if (sellerId) list = list.filter(g => g.ownerId === sellerId);
   if (min != null) list = list.filter(g => g.price >= min);
   if (max != null) list = list.filter(g => g.price <= max);
   if (q) list = list.filter(g => (g.title + ' ' + g.description + ' ' + g.tags.join(' ') + ' ' + g.category).toLowerCase().includes(q));
-  const views = list.map(gigView);
+  let views = list.map(gigView);
+  if (minRating != null && minRating > 0) views = views.filter(g => g.rating >= minRating);
   if (sort === 'price-low') views.sort((a, b) => a.price - b.price);
   else if (sort === 'price-high') views.sort((a, b) => b.price - a.price);
   else if (sort === 'rating') views.sort((a, b) => b.rating - a.rating);
   else if (sort === 'newest') views.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  else if (sort === 'fastest') views.sort((a, b) => ((a.packages&&a.packages[0]?a.packages[0].deliveryDays:99)) - ((b.packages&&b.packages[0]?b.packages[0].deliveryDays:99)));
+  else if (sort === 'orders') views.sort((a, b) => (b.orders||0) - (a.orders||0));
   else views.sort((a, b) => (b.orders + b.rating * 10) - (a.orders + a.rating * 10));
   const total = views.length;
   res.json({ gigs: views.slice((page - 1) * limit, page * limit), total, page, pages: Math.max(1, Math.ceil(total / limit)) });
@@ -456,11 +484,16 @@ app.get('/api/gigs', publicCache, (req, res) => {
 app.get('/api/gigs/:id', wrap(async (req, res) => {
   const g = byId('gigs', req.params.id);
   if (!g || g.status === 'removed') return err(res, 404, 'Gig not found.');
-  if (g.status !== 'approved') { const payload = readToken((req.headers.authorization||'').replace(/^Bearer\s+/i,'')); const viewer = payload && byId('users', payload.id); if (!viewer || (viewer.id !== g.ownerId && viewer.role !== 'admin')) return err(res, 404, 'Gig not found.'); }
-  g.views = (g.views || 0) + 1; await persist('gigs', g);
+  const viewer = await optionalViewer(req);
+  const isOwnerOrAdmin = viewer && (viewer.id === g.ownerId || viewer.role === 'admin');
+  if ((g.status !== 'approved' || !sellerActive(g)) && !isOwnerOrAdmin) return err(res, 404, 'Gig not found.');
+  if (!isOwnerOrAdmin) {
+    const vk = req.ip + ':' + g.id, last = viewThrottle.get(vk) || 0;
+    if (Date.now() - last > 3600000) { viewThrottle.set(vk, Date.now()); g.views = (g.views || 0) + 1; persist('gigs', g).catch(()=>{}); }
+  }
   res.json({ gig: gigView(g, true),
     reviews: db.reviews.filter(r => r.sellerId === g.ownerId).slice(-10).reverse(),
-    related: db.gigs.filter(x => x.id !== g.id && x.category === g.category && x.status === 'approved').slice(0, 3).map(gigView) });
+    related: db.gigs.filter(x => x.id !== g.id && x.category === g.category && x.status === 'approved' && sellerActive(x)).slice(0, 3).map(gigView) });
 }));
 app.get('/api/sellers', publicCache, (req, res) => {
   const q = clean(req.query.q, 120).toLowerCase();
@@ -471,7 +504,7 @@ app.get('/api/sellers', publicCache, (req, res) => {
 });
 app.get('/api/sellers/:id', (req, res) => {
   const u = byId('users', req.params.id);
-  if (!u || u.role !== 'seller') return err(res, 404, 'Seller not found.');
+  if (!u || u.role !== 'seller' || u.status !== 'active') return err(res, 404, 'Seller not found.');
   res.json({ seller: publicUser(u),
     gigs: db.gigs.filter(g => g.ownerId === u.id && g.status === 'approved').map(gigView),
     reviews: db.reviews.filter(r => r.sellerId === u.id).slice().reverse() });
@@ -553,18 +586,37 @@ app.patch('/api/profile', auth, wrap(async (req, res) => {
   ['headline', 'bio', 'location', 'responseTime'].forEach(f => { if (req.body[f] != null) u[f] = clean(req.body[f], f === 'bio' ? 1500 : 140); });
   if (Array.isArray(req.body.skills)) u.skills = req.body.skills.map(s => clean(s, 40)).filter(Boolean).slice(0, 15);
   if (Array.isArray(req.body.languages)) u.languages = req.body.languages.map(s => clean(s, 40)).filter(Boolean).slice(0, 8);
+  if (typeof req.body.online === 'boolean') { u.online = req.body.online; u.lastActiveAt = now(); }
+  if (hasContactInfo(u.headline, u.bio)) return err(res, 400, 'Please remove email, phone or social handles from your profile — keep contact inside WorkNest.');
   if (Array.isArray(req.body.portfolio)) u.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development' })).filter(p => p.title);
   await persist('users', u);
   res.json({ user: publicUser(u, true) });
 }));
 
+app.post('/api/auth/change-password', auth, rateLimit(10,15*60*1000), wrap(async (req, res) => {
+  const current = String(req.body.currentPassword || ''), nextPw = String(req.body.newPassword || '');
+  if (nextPw.length < 8 || nextPw.length > 128) return err(res, 400, 'New password must be 8–128 characters.');
+  if (current === nextPw) return err(res, 400, 'New password must be different from the current one.');
+  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (supabaseAuthOn() && raw.split('.').length === 3) {
+    const check = await supaAuth('/token?grant_type=password', { body: { email: req.user.email, password: current } });
+    if (!check.ok) return err(res, 401, 'Current password is incorrect.');
+    const upd = await supaAuth('/user', { method: 'PUT', token: raw, body: { password: nextPw } });
+    if (!upd.ok) return err(res, 400, upd.data.msg || upd.data.message || 'Could not change password.');
+    return res.json({ ok: true });
+  }
+  if (!req.user.password || !verifyPassword(current, req.user.password)) return err(res, 401, 'Current password is incorrect.');
+  req.user.password = hashPassword(nextPw); await persist('users', req.user);
+  res.json({ ok: true });
+}));
 /* ---------------- gigs CRUD (seller) ---------------- */
 function validateGig(body) {
   const title = clean(body.title, 140), category = clean(body.category, 60);
   const description = clean(body.description, 4000);
   if (title.length < 12) return { error: 'Gig title must be at least 12 characters — describe what you will deliver.' };
   if (!CATEGORIES.includes(category)) return { error: 'Please choose a valid category.' };
-  if (description.length < 60) return { error: 'Description must be at least 60 characters so buyers understand your offer.' };
+  if (description.length < 120) return { error: 'Description must be at least 120 characters — explain deliverables, process and what buyers get.' };
+  if (hasContactInfo(title, description, body.requirements)) return { error: 'Please remove email, phone, WhatsApp/Telegram or social links from the gig — keep contact inside WorkNest.' };
   const raw = Array.isArray(body.packages) ? body.packages : [];
   if (raw.length !== 3) return { error: 'Please complete all three packages: Basic, Standard and Premium.' };
   const names = ['Basic', 'Standard', 'Premium'];
@@ -573,12 +625,17 @@ function validateGig(body) {
     const p = raw[i] || {};
     const price = num(p.price, 5, 100000), days = num(p.deliveryDays, 1, 90), rev = num(p.revisions, 0, 99);
     if (price == null || days == null || rev == null) return { error: `${names[i]} package needs a price (min $5), delivery days and revisions.` };
-    packages.push({ name: names[i], title: clean(p.title, 60) || names[i], price, deliveryDays: Math.round(days), revisions: Math.round(rev),
-      features: (Array.isArray(p.features) ? p.features : []).map(f => clean(f, 90)).filter(Boolean).slice(0, 8) });
+    const features = (Array.isArray(p.features) ? p.features : []).map(f => clean(f, 90)).filter(Boolean).slice(0, 8);
+    if (!features.length) return { error: `${names[i]} package needs at least one included feature.` };
+    packages.push({ name: names[i], title: clean(p.title, 60) || names[i], price: Math.round(price), deliveryDays: Math.round(days), revisions: Math.round(rev), features });
   }
   if (!(packages[0].price <= packages[1].price && packages[1].price <= packages[2].price))
     return { error: 'Package prices should increase from Basic to Premium.' };
-  return { value: { title, category, description, packages, price: packages[0].price,
+  const tagsIn = (Array.isArray(body.tags) ? body.tags : []).map(t => clean(t, 30)).filter(Boolean).slice(0, 8);
+  if (!tagsIn.length) return { error: 'Add at least one search tag so buyers can find this gig.' };
+  if (clean(body.requirements, 1000).length < 20) return { error: 'Requirements must explain what the buyer should send (at least 20 characters).' };
+  return { value: { title, category, subcategory: clean(body.subcategory, 60), description, packages, price: packages[0].price,
+    hue: Math.round(num(body.hue, 0, 359) ?? 160), coverStyle: Math.round(num(body.coverStyle, 0, 2) ?? 0),
     tags: (Array.isArray(body.tags) ? body.tags : []).map(t => clean(t, 30)).filter(Boolean).slice(0, 8),
     requirements: clean(body.requirements, 1000) || 'Please share your goals, reference links and deadline.',
     extras:(Array.isArray(body.extras)?body.extras:[]).slice(0,6).map((x,i)=>({id:clean(x.id,40)||'extra-'+i,title:clean(x.title,80),description:clean(x.description,180),price:num(x.price,5,100000)||0,extraDays:Math.round(num(x.extraDays,-7,30)||0)})).filter(x=>x.title&&x.price),
@@ -588,7 +645,7 @@ app.post('/api/gigs', auth, requireRole('seller'), wrap(async (req, res) => {
   const { value, error } = validateGig(req.body || {});
   if (error) return err(res, 400, error);
   const g = { id: id(), ...value, ownerId: req.user.id, status: 'approved',
-    hue: Math.floor(Math.random() * 360), orders: 0, views: 0, createdAt: now() };
+    orders: 0, views: 0, queue: 0, impressions: 0, clicks: 0, createdAt: now() };
   db.gigs.push(g); await persist('gigs', g);
   res.status(201).json({ gig: gigView(g, true) });
 }));
@@ -605,11 +662,53 @@ app.delete('/api/gigs/:id', auth, wrap(async (req, res) => {
   const g = byId('gigs', req.params.id);
   if (!g) return err(res, 404, 'Gig not found.');
   if (req.user.role !== 'admin' && g.ownerId !== req.user.id) return err(res, 403, 'You can only delete your own gigs.');
+  if (db.contracts.some(c => c.gigId === g.id && c.status === 'active') || db.proposals.some(p => p.gigId === g.id && p.status === 'pending'))
+    return err(res, 409, 'This gig has pending orders or an active contract. Pause it instead of deleting.');
   db.gigs = db.gigs.filter(x => x.id !== g.id); await removeRecord('gigs', g.id);
   res.json({ ok: true });
 }));
-app.get('/api/my/gigs', auth, requireRole('seller'), (req, res) =>
-  res.json({ gigs: db.gigs.filter(g => g.ownerId === req.user.id).map(gigView) }));
+app.patch('/api/gigs/:id/status', auth, requireRole('seller'), wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g) return err(res, 404, 'Gig not found.');
+  if (g.ownerId !== req.user.id) return err(res, 403, 'You can only manage your own gigs.');
+  const status = clean(req.body.status, 20);
+  if (!['approved', 'paused'].includes(status)) return err(res, 400, 'Status must be approved (live) or paused.');
+  if (g.status === 'removed') return err(res, 409, 'This gig was removed by admin and cannot be resumed.');
+  g.status = status; await persist('gigs', g);
+  res.json({ gig: gigView(g, true) });
+}));
+app.post('/api/gigs/:id/duplicate', auth, requireRole('seller'), wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g) return err(res, 404, 'Gig not found.');
+  if (g.ownerId !== req.user.id) return err(res, 403, 'You can only duplicate your own gigs.');
+  const copy = JSON.parse(JSON.stringify(g));
+  copy.id = id(); copy.title = (copy.title + ' (copy)').slice(0, 140); copy.status = 'paused';
+  copy.orders = 0; copy.views = 0; copy.queue = 0; copy.impressions = 0; copy.clicks = 0; copy.createdAt = now();
+  db.gigs.push(copy); await persist('gigs', copy);
+  res.status(201).json({ gig: gigView(copy, true) });
+}));
+app.post('/api/gigs/:id/report', auth, wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g) return err(res, 404, 'Gig not found.');
+  if (g.ownerId === req.user.id) return err(res, 400, 'You cannot report your own gig.');
+  const reason = clean(req.body.reason, 500);
+  if (reason.length < 8) return err(res, 400, 'Please briefly describe the problem.');
+  if (db.reports.some(r => r.gigId === g.id && r.reporterId === req.user.id && r.status === 'open'))
+    return err(res, 409, 'You already reported this gig. Admin will review it.');
+  const r = { id: id(), gigId: g.id, gigTitle: g.title, reporterId: req.user.id, reporterName: req.user.name, reason, status: 'open', createdAt: now() };
+  db.reports.push(r); await persist('reports', r);
+  res.status(201).json({ ok: true });
+}));
+app.get('/api/my/gigs', auth, requireRole('seller'), (req, res) => {
+  const gigs = db.gigs.filter(g => g.ownerId === req.user.id).map(g => {
+    const contracts = db.contracts.filter(c => c.gigId === g.id);
+    const revenue = db.milestones.filter(m => contracts.some(c => c.id === m.contractId) && m.status === 'released').reduce((a,m)=>a+m.amount,0);
+    return { ...gigView(g), revenue, conversion: g.views ? Math.round((g.orders||0) / g.views * 1000) / 10 : 0,
+      pendingOrders: db.proposals.filter(p => p.gigId === g.id && p.status === 'pending').length };
+  });
+  res.json({ gigs, totals: { views: gigs.reduce((a,g)=>a+(g.views||0),0), orders: gigs.reduce((a,g)=>a+(g.orders||0),0),
+    revenue: gigs.reduce((a,g)=>a+g.revenue,0), live: gigs.filter(g=>g.status==='approved').length, paused: gigs.filter(g=>g.status==='paused').length } });
+});
 
 /* ---------------- favorites ---------------- */
 app.get('/api/favorites', auth, (req, res) => {
@@ -636,6 +735,7 @@ app.post('/api/requests', auth, requireRole('buyer'), wrap(async(req,res)=>{
   const title=clean(req.body.title,140),category=clean(req.body.category,60),description=clean(req.body.description,2000);
   const budget=num(req.body.budget,5,100000),deliveryDays=Math.round(num(req.body.deliveryDays,1,90)||7);
   if(title.length<12||!CATEGORIES.includes(category)||description.length<30||budget==null) return err(res,400,'Request needs a clear title, category, description and budget.');
+  if(hasContactInfo(title,description)) return err(res,400,'Please remove contact details from the request — keep communication inside WorkNest.');
   const r={id:id(),buyerId:req.user.id,title,category,description,budget,deliveryDays,status:'open',createdAt:now()};
   db.requests.push(r);await persist('requests',r);res.status(201).json({request:r});
 }));
@@ -645,6 +745,8 @@ app.post('/api/requests/:id/offers', auth, requireRole('seller'), wrap(async(req
   if(!gig) return err(res,409,'Publish an approved gig before sending custom offers.');
   const message=clean(req.body.message,1500),price=num(req.body.price,5,100000)??r.budget,deliveryDays=Math.round(num(req.body.deliveryDays,1,90)||r.deliveryDays);
   if(message.length<20) return err(res,400,'Explain your custom offer in at least 20 characters.');
+  if(hasContactInfo(message)) return err(res,400,'Please remove contact details from your offer.');
+  if(db.offers.some(o=>o.requestId===r.id&&o.sellerId===req.user.id&&o.status==='pending')) return err(res,409,'You already sent an offer for this request.');
   const o={id:id(),requestId:r.id,sellerId:req.user.id,gigId:gig.id,message,price,deliveryDays,status:'pending',createdAt:now()};
   db.offers.push(o);await persist('offers',o);await notify(r.buyerId,`Custom offer from ${req.user.name} for "${r.title}" ($${price})`,'#/requests');
   res.status(201).json({offer:o});
@@ -655,6 +757,25 @@ app.get('/api/requests/:id/offers', auth, (req,res)=>{
   res.json({offers:list});
 });
 
+app.post('/api/requests/:id/offers/:offerId/accept', auth, requireRole('buyer'), wrap(async (req, res) => {
+  const r = byId('requests', req.params.id), o = byId('offers', req.params.offerId);
+  if (!r || !o || o.requestId !== r.id) return err(res, 404, 'Offer not found.');
+  if (r.buyerId !== req.user.id) return err(res, 403, 'Only the buyer who posted this request can accept an offer.');
+  if (r.status !== 'open' || o.status !== 'pending') return err(res, 409, 'This request or offer is no longer open.');
+  const gig = byId('gigs', o.gigId);
+  r.status = 'closed'; await persist('requests', r);
+  for (const x of db.offers.filter(x => x.requestId === r.id)) { x.status = x.id === o.id ? 'accepted' : 'declined'; await persist('offers', x); }
+  const contract = { id: id(), proposalId: null, offerId: o.id, gigId: o.gigId, gigTitle: gig ? gig.title : r.title,
+    buyerId: r.buyerId, sellerId: o.sellerId, packageName: 'Custom offer', amount: o.price,
+    deliveryDays: o.deliveryDays, status: 'active', createdAt: now() };
+  db.contracts.push(contract); await persist('contracts', contract);
+  const milestone = { id: id(), contractId: contract.id, title: 'Project delivery', amount: o.price,
+    dueDate: new Date(Date.now() + o.deliveryDays * 864e5).toISOString().slice(0, 10),
+    status: 'pending', submissionNote: '', revisionNote: '', createdAt: now() };
+  db.milestones.push(milestone); await persist('milestones', milestone);
+  await notify(o.sellerId, `Your custom offer was accepted for "${r.title}". Contract is now active.`, '#/contract/' + contract.id);
+  res.status(201).json({ contract: contractView(contract) });
+}));
 /* ---------------- proposals & contracts ---------------- */
 app.post('/api/proposals', auth, requireRole('buyer'), wrap(async (req, res) => {
   const g = byId('gigs', clean(req.body.gigId, 80));
@@ -662,11 +783,15 @@ app.post('/api/proposals', auth, requireRole('buyer'), wrap(async (req, res) => 
   const pkg = g.packages.find(p => p.name === clean(req.body.packageName, 20)) || g.packages[0];
   const message = clean(req.body.message, 2000);
   if (message.length < 20) return err(res, 400, 'Tell the seller about your project (at least 20 characters).');
+  if (!sellerActive(g)) return err(res, 404, 'Gig not found or no longer available.');
+  if (hasContactInfo(message)) return err(res, 400, 'Please remove email, phone or social handles — chat inside WorkNest after ordering.');
+  if (db.proposals.some(p => p.buyerId === req.user.id && p.gigId === g.id && p.status === 'pending'))
+    return err(res, 409, 'You already have a pending order request for this gig. Track it in My Orders.');
   const chosenExtras=(Array.isArray(req.body.extraIds)?req.body.extraIds:[]).map(xid=>(g.extras||[]).find(x=>x.id===xid)).filter(Boolean);
   const extrasTotal=chosenExtras.reduce((a,x)=>a+x.price,0);
-  const budget = (num(req.body.budget, 5, 100000) ?? pkg.price) + extrasTotal;
+  const budget = pkg.price + extrasTotal; // server-priced: buyers cannot underpay a package
   const p = { id: id(), gigId: g.id, gigTitle: g.title, buyerId: req.user.id, sellerId: g.ownerId,
-    packageName: pkg.name, extras: chosenExtras, extrasTotal, budget, deliveryDays: Math.round(num(req.body.deliveryDays, 1, 90) ?? pkg.deliveryDays),
+    packageName: pkg.name, extras: chosenExtras, extrasTotal, budget, deliveryDays: Math.max(1, pkg.deliveryDays + chosenExtras.reduce((a,x)=>a+(x.extraDays||0),0)),
     message, status: 'pending', createdAt: now() };
   db.proposals.push(p); await persist('proposals', p);
   await notify(g.ownerId, `New order request from ${req.user.name}: "${g.title}" ($${budget})`, '#/dashboard');
@@ -759,6 +884,8 @@ app.post('/api/contracts/:id/milestones', auth, wrap(async (req, res) => {
   if (c.status !== 'active') return err(res, 409, 'Milestones can only be added to active contracts.');
   const title = clean(req.body.title, 120), amount = num(req.body.amount, 1, 100000);
   if (title.length < 3 || amount == null) return err(res, 400, 'Milestone needs a title and an amount of at least $1.');
+  const existingTotal = db.milestones.filter(m => m.contractId === c.id).reduce((a,m)=>a+m.amount,0);
+  if (existingTotal + amount > c.amount) return err(res, 409, `Milestones cannot exceed the contract amount ($${c.amount}). Already allocated: $${existingTotal}.`);
   const m = { id: id(), contractId: c.id, title, amount,
     dueDate: /^\d{4}-\d{2}-\d{2}$/.test(req.body.dueDate || '') ? req.body.dueDate : new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10),
     status: 'pending', submissionNote: '', revisionNote: '', createdAt: now() };
@@ -773,7 +900,10 @@ app.patch('/api/milestones/:id', auth, wrap(async (req, res) => {
   if (!c || req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can edit milestones.');
   if (m.status !== 'pending') return err(res, 409, 'Only pending milestones can be edited.');
   if (req.body.title != null) m.title = clean(req.body.title, 120) || m.title;
-  if (req.body.amount != null) { const a = num(req.body.amount, 1, 100000); if (a == null) return err(res, 400, 'Invalid amount.'); m.amount = a; }
+  if (req.body.amount != null) { const a = num(req.body.amount, 1, 100000); if (a == null) return err(res, 400, 'Invalid amount.');
+    const others = db.milestones.filter(x => x.contractId === c.id && x.id !== m.id).reduce((s,x)=>s+x.amount,0);
+    if (others + a > c.amount) return err(res, 409, `Milestones cannot exceed the contract amount ($${c.amount}).`);
+    m.amount = a; }
   if (/^\d{4}-\d{2}-\d{2}$/.test(req.body.dueDate || '')) m.dueDate = req.body.dueDate;
   await persist('milestones', m);
   res.json({ milestone: m });
@@ -791,6 +921,7 @@ app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
   const m = byId('milestones', req.params.id);
   if (!m) return err(res, 404, 'Milestone not found.');
   const c = byId('contracts', m.contractId);
+  if (!c) return err(res, 404, 'Contract not found.');
   const action = req.params.action;
   if (action === 'submit') {
     if (req.user.id !== c.sellerId) return err(res, 403, 'Only the seller can submit work.');
@@ -820,6 +951,8 @@ app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
 async function postMessage(req, res, scope) {
   const text = clean(req.body.text, 2000);
   if (!text) return err(res, 400, 'Message cannot be empty.');
+  if (req.user.role === 'admin') return err(res, 403, 'Admins can review conversations but cannot message as a buyer or seller.');
+  if (hasContactInfo(text)) return err(res, 400, 'For your safety, keep contact details and payment inside WorkNest.');
   let otherId, link;
   if (scope === 'contract') {
     const c = byId('contracts', req.params.id);
@@ -906,7 +1039,7 @@ app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
     activeContracts: db.contracts.filter(c => c.status === 'active').length,
     completedContracts: db.contracts.filter(c => c.status === 'completed').length,
     revenueVolume: db.milestones.filter(m => m.status === 'released').reduce((a, m) => a + m.amount, 0),
-    reviews: db.reviews.length, dbMode,
+    reviews: db.reviews.length, openReports: db.reports.filter(r=>r.status==='open').length, dbMode,
   } });
 });
 app.get('/api/admin/users', auth, requireRole('admin'), (req, res) =>
@@ -937,6 +1070,16 @@ app.get('/api/admin/proposals', auth, requireRole('admin'), (req, res) =>
 app.get('/api/admin/contracts', auth, requireRole('admin'), (req, res) =>
   res.json({ contracts: db.contracts.slice().reverse().map(contractView) }));
 
+app.get('/api/admin/reports', auth, requireRole('admin'), (req, res) =>
+  res.json({ reports: db.reports.slice().reverse() }));
+app.patch('/api/admin/reports/:id', auth, requireRole('admin'), wrap(async (req, res) => {
+  const r = byId('reports', req.params.id);
+  if (!r) return err(res, 404, 'Report not found.');
+  const status = clean(req.body.status, 20);
+  if (!['open','resolved','dismissed'].includes(status)) return err(res, 400, 'Invalid report status.');
+  r.status = status; await persist('reports', r);
+  res.json({ report: r });
+}));
 app.use('/api', (req, res) => err(res, 404, 'API route not found.'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 if (require.main === module) {

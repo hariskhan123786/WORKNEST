@@ -1,6 +1,6 @@
 {
   "name": "worknest-freelance-marketplace",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "WorkNest \u2014 freelancing marketplace with buyer/seller accounts, gigs, proposals, contracts, milestones, chat and reviews.",
   "scripts": {

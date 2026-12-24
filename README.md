@@ -27,11 +27,18 @@ dashboard.
 
 - Premium responsive UI: hero with search, category tiles, gig cards with
   generated SVG cover artwork and seller avatars, top-seller cards
-- Search, category filter, price range, sorting, pagination
+- Search, category chips, price/rating/delivery/online filters, sorting
+  (recommended, rating, orders, fastest, price, newest), pagination
 - Gig detail: gallery with cover variants, Basic/Standard/Premium package
   tabs and comparison table, seller card, reviews, related gigs, order form
-- Multi-step gig creation/editing: overview → packages (price, delivery,
-  revisions, included features) → buyer requirements → review & publish
+- Premium gig studio: live buyer preview, gig-quality checklist/score,
+  autosaved drafts, category picker, subcategory, search tags, description
+  templates, cover themes/styles, package earnings estimate, gig extras and
+  FAQ editors, requirements quick-add, publish confirmation
+- Seller gig management: pause/resume, duplicate, delete guard for active
+  work, analytics (views, orders, conversion, revenue, pending orders)
+- Buyer requests with custom offers buyers can accept into a contract;
+  recently viewed gigs, share/copy gig links, report gigs to admin
 - Proposals → auto-created contract + first milestone on seller accept
 - Milestones: create, edit, delete, due dates, overdue flags, submit work,
   buyer approve (release) / request revision with notes, progress bar
@@ -43,8 +50,12 @@ dashboard.
   when `SUPABASE_ANON_KEY` is set — profiles/roles sync into the marketplace
   database and pre-existing local accounts migrate on first login. Local
   scrypt + HMAC tokens remain as fallback and for the env-provisioned admin.
-  Role-based API routes, suspended accounts blocked, auth rate limiting,
-  security headers/CSP, RLS enabled on all tables (no anon PostgREST access)
+  Role-based API routes, suspended accounts blocked, auth + write rate
+  limiting, security headers/CSP, RLS enabled on all tables (no anon
+  PostgREST access), server-priced orders (buyers cannot underpay packages),
+  duplicate proposal/offer/report guards, milestone totals capped at the
+  contract amount, off-platform contact details blocked in gigs, profiles,
+  requests and chat, change-password flow, no-store API responses
 
 ## Fiverr-style marketplace features
 
