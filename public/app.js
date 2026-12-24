@@ -1,0 +1,1174 @@
+'use strict';
+/* WorkNest SPA — buyer / seller / admin marketplace */
+const $ = s => document.querySelector(s);
+const app = $('#app');
+let token = localStorage.getItem('wn_token') || '';
+let user = JSON.parse(localStorage.getItem('wn_user') || 'null');
+let savedIds = new Set();
+const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
+const CAT_ICONS = { 'Development': '💻', 'Design': '🎨', 'Writing': '✍️', 'Marketing': '📣', 'Data': '📊', 'Video & Animation': '🎬', 'Business': '💼', 'Music & Audio': '🎵' };
+const CAT_COLORS = { 'Development': '#dbeafe', 'Design': '#fde7f3', 'Writing': '#fef3c7', 'Marketing': '#ffe4d6', 'Data': '#d9f5e3', 'Video & Animation': '#e6e0ff', 'Business': '#e2e8f0', 'Music & Audio': '#ffe0e6' };
+
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => '$' + Number(n || 0).toLocaleString();
+const initials = n => String(n || '?').split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase();
+const fmtDate = d => d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const memberSince = d => d ? new Date(d).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : '';
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 3400); }
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed. Please try again.');
+  return data;
+}
+function setSession(t, u) {
+  token = t; user = u;
+  if (t) { localStorage.setItem('wn_token', t); localStorage.setItem('wn_user', JSON.stringify(u)); }
+  else { localStorage.removeItem('wn_token'); localStorage.removeItem('wn_user'); savedIds = new Set(); }
+  renderAuth();
+}
+async function loadSaved() {
+  if (!user) return;
+  try { const d = await api('/api/favorites'); savedIds = new Set(d.ids); } catch { /* ignore */ }
+}
+
+/* ---------- generated artwork (CSS/SVG, no fake logos) ---------- */
+function coverSVG(gig, variant = 0) {
+  const hue = ((gig.hue || 160) + variant * 28) % 360;
+  const icon = CAT_ICONS[gig.category] || '✦';
+  const words = String(gig.title || '').replace(/^I will\s+/i, '').split(' ').slice(0, 4).join(' ');
+  return `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(gig.title)}">
+    <defs><linearGradient id="g${hue}-${variant}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="hsl(${hue},62%,30%)"/><stop offset="1" stop-color="hsl(${(hue + 45) % 360},58%,16%)"/>
+    </linearGradient></defs>
+    <rect width="640" height="400" fill="url(#g${hue}-${variant})"/>
+    <circle cx="545" cy="55" r="150" fill="hsla(${hue},80%,72%,.28)"/>
+    <circle cx="70" cy="355" r="120" fill="hsla(${(hue + 60) % 360},85%,70%,.22)"/>
+    ${[0, 1, 2, 3, 4].map(i => `<rect x="${42 + i * 26}" y="${300 - i * 16}" width="14" height="${58 + i * 16}" rx="7" fill="hsla(0,0%,100%,.20)"/>`).join('')}
+    <text x="46" y="118" font-size="64">${icon}</text>
+    <text x="46" y="196" font-family="Inter,system-ui,sans-serif" font-size="40" font-weight="800" fill="#ffffff">${esc(words)}</text>
+    <text x="46" y="238" font-family="Inter,system-ui,sans-serif" font-size="21" font-weight="600" fill="hsla(0,0%,100%,.82)">${esc(gig.category)} · WorkNest</text>
+    <rect x="46" y="262" width="118" height="7" rx="3.5" fill="#f5b942"/>
+  </svg>`;
+}
+function portfolioSVG(item, i) {
+  return coverSVG({ title: item.title, category: item.category, hue: (i * 67 + 140) % 360 }, i % 3);
+}
+const avatar = (u, cls = '') => u
+  ? `<span class="avatar ${cls}" style="background:hsl(${u.avatarHue || 160},55%,32%)">${esc(initials(u.name))}</span>` : '';
+const stars = (rating, count) => `<span class="stars">★ ${rating ? Number(rating).toFixed(1) : 'New'}${count != null ? ` <span>(${count} review${count === 1 ? '' : 's'})</span>` : ''}</span>`;
+const statusPill = s => `<span class="status ${esc(s)}">${esc(s)}</span>`;
+
+function gigCard(g) {
+  const saved = savedIds.has(g.id);
+  return `<article class="gigCard">
+    <div class="gigCover"><a href="#/gig/${g.id}">${coverSVG(g)}</a>
+      <button class="saveBtn ${saved ? 'saved' : ''}" data-save="${g.id}" title="${saved ? 'Remove from saved' : 'Save gig'}">${saved ? '♥' : '♡'}</button>
+      <span class="catTag">${esc(g.category)}</span></div>
+    <div class="gigBody">
+      <div class="sellerLine">${avatar(g.seller)}
+        <div><a href="#/seller/${g.seller ? g.seller.id : ''}"><b>${esc(g.seller ? g.seller.name : 'Seller')}</b></a>
+        <small>${esc(g.seller ? g.seller.headline : '')}</small></div>
+        ${g.seller && g.seller.sellerLevel ? `<span class="level">${esc(g.seller.sellerLevel)}</span>` : ''}</div>
+      <a class="gigTitle" href="#/gig/${g.id}">${esc(g.title)}</a>
+      <div>${stars(g.rating, g.reviewCount)} <span class="meta" style="display:inline">· ${g.orders || 0} orders</span></div>
+      <div class="tags">${(g.tags || []).slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')}</div>
+      <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(g.price)}</span></div>
+        <a class="btn small ghost" href="#/gig/${g.id}">View gig</a></div>
+    </div></article>`;
+}
+function sellerCard(s) {
+  return `<article class="sellerCard">${avatar(s)}
+    <h3><a href="#/seller/${s.id}">${esc(s.name)}</a></h3>
+    <div>${s.sellerLevel ? `<span class="level">${esc(s.sellerLevel)}</span>` : ''}</div>
+    <p><b style="color:var(--ink)">${esc(s.headline || 'Freelancer')}</b><br>${esc((s.bio || '').slice(0, 110))}${(s.bio || '').length > 110 ? '…' : ''}</p>
+    <div>${stars(s.rating, s.reviewCount)}</div>
+    <div class="sellerMeta"><span><b>${s.activeGigs}</b> gigs</span><span>📍 ${esc(s.location || 'Remote')}</span><span>⏱ ${esc(s.responseTime || 'within a day')}</span></div>
+    <div class="tags" style="justify-content:center;margin-bottom:16px">${(s.skills || []).slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')}</div>
+    <a class="btn small block ghost" href="#/seller/${s.id}">View profile</a></article>`;
+}
+const emptyState = (title, text, btn = '') => `<div class="empty"><h3>${esc(title)}</h3><p>${esc(text)}</p>${btn}</div>`;
+const errorState = msg => `<section class="section"><div class="wrap">${emptyState('Something went wrong', msg, '<a class="btn" href="#/">Back to home</a>')}</div></section>`;
+
+document.addEventListener('click', async e => {
+  const save = e.target.closest('[data-save]');
+  if (save) {
+    if (!user) { toast('Sign in to save gigs to your wishlist.'); location.hash = '#/login'; return; }
+    try {
+      const d = await api('/api/favorites/' + save.dataset.save, { method: 'POST' });
+      if (d.saved) savedIds.add(save.dataset.save); else savedIds.delete(save.dataset.save);
+      save.classList.toggle('saved', d.saved); save.textContent = d.saved ? '♥' : '♡';
+      toast(d.saved ? 'Saved to your wishlist.' : 'Removed from saved gigs.');
+      if (location.hash.startsWith('#/saved')) router();
+    } catch (err) { toast(err.message); }
+  }
+});
+
+/* ---------- header ---------- */
+async function renderAuth() {
+  const area = $('#authArea');
+  if (!user) {
+    area.innerHTML = `<a class="btn ghost small" href="#/login">Sign in</a><a class="btn small" href="#/register">Join WorkNest</a>`;
+  } else {
+    let unread = 0;
+    try { unread = (await api('/api/dashboard')).stats.unread; } catch { /* ignore */ }
+    area.innerHTML = `
+      ${user.role === 'seller' ? '<a class="btn accent small" href="#/create-gig">+ Publish gig</a>' : ''}
+      <a class="bell" href="#/notifications" title="Notifications" style="display:grid;place-items:center">🔔${unread ? `<b>${unread}</b>` : ''}</a>
+      <a class="userChip" href="#/dashboard">${avatar(user, 'sm')}<span>${esc(user.name.split(' ')[0])}<small>${esc(user.role)}</small></span></a>`;
+  }
+  $('#mobileNav').innerHTML = `
+    <a href="#/gigs">Find services</a><a href="#/sellers">Freelancers</a><a href="#/how">How it works</a>
+    ${user ? `<a href="#/dashboard">Dashboard</a><a href="#/orders">Orders</a><a href="#/saved">Saved gigs</a><a href="#/notifications">Notifications</a>
+      ${user.role === 'seller' ? '<a href="#/create-gig">Publish a gig</a><a href="#/earnings">Earnings</a>' : ''}
+      ${user.role === 'admin' ? '<a href="#/admin">Admin</a>' : ''}`
+    : '<a href="#/login">Sign in</a><a href="#/register">Join WorkNest</a>'}`;
+}
+$('#menuBtn').addEventListener('click', () => $('#mobileNav').classList.toggle('hidden'));
+$('#mobileNav').addEventListener('click', () => $('#mobileNav').classList.add('hidden'));
+
+/* ---------- home ---------- */
+async function viewHome() {
+  const [cats, gigData, sellerData, health] = await Promise.all([
+    api('/api/categories'), api('/api/gigs?limit=6'), api('/api/sellers'), api('/api/health'),
+  ]);
+  const featured = gigData.gigs[0];
+  app.innerHTML = `
+  <section class="hero"><div class="heroGrid">
+    <div>
+      <p class="eyebrow">Freelancing marketplace</p>
+      <h1>Hire talent.<br>Build <span class="hl">anything.</span></h1>
+      <p class="lead">Buyers hire sellers through clear gigs and packages — proposals become contracts, work is tracked in milestones, and payment releases when you approve.</p>
+      <form class="searchBar" id="heroSearch"><input id="heroQ" placeholder="Try “React website”, “logo”, “SEO articles”…"><button class="btn" type="submit">Search</button></form>
+      <div class="popular"><span>Popular:</span>${['React', 'Logo', 'Flutter', 'SEO', 'Video'].map(t => `<a href="#/gigs?q=${encodeURIComponent(t)}">${t}</a>`).join('')}</div>
+      <div class="heroStats">
+        <div><b>${health.counts.gigs}</b><span>Live gigs</span></div>
+        <div><b>${sellerData.sellers.length}</b><span>Freelancers</span></div>
+        <div><b>${health.counts.contracts}</b><span>Contracts</span></div>
+        <div><b>3</b><span>Packages per gig</span></div>
+      </div>
+    </div>
+    ${featured ? `<div class="heroCard">
+      <div class="cover">${coverSVG(featured)}</div>
+      <div class="sellerLine">${avatar(featured.seller)}<div><b>${esc(featured.seller.name)}</b><small>${esc(featured.seller.headline)}</small></div><span class="level">${esc(featured.seller.sellerLevel || '')}</span></div>
+      <h3 style="margin-top:14px"><a href="#/gig/${featured.id}">${esc(featured.title)}</a></h3>
+      <div>${stars(featured.rating, featured.reviewCount)}</div>
+      <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(featured.price)}</span></div>
+      <a class="btn small" href="#/gig/${featured.id}">Order now</a></div>
+      <div class="flow"><span>Proposal</span>→<span>Contract</span>→<span>Milestones</span>→<span>Review ✓</span></div>
+    </div>` : ''}
+  </div></section>
+  <section class="section"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">Categories</p><h2>Explore services</h2></div><a class="btn ghost" href="#/gigs">Browse all gigs →</a></div>
+    <div class="catGrid">${cats.map(c => `<a class="catCard" href="#/gigs?category=${encodeURIComponent(c.name)}">
+      <div class="catIcon" style="background:${CAT_COLORS[c.name] || '#eef7f2'}">${CAT_ICONS[c.name] || '✦'}</div>
+      <b>${esc(c.name)}</b><p>${c.gigs} gig${c.gigs === 1 ? '' : 's'} available</p></a>`).join('')}</div>
+  </div></section>
+  <section class="section alt"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">Featured</p><h2>Popular gigs right now</h2></div><a class="btn ghost" href="#/gigs">See all →</a></div>
+    <div class="grid">${gigData.gigs.map(gigCard).join('')}</div>
+  </div></section>
+  <section class="section"><div class="wrap">
+    <div class="headRow"><div><p class="eyebrow">Freelancers</p><h2>Top-rated sellers</h2></div><a class="btn ghost" href="#/sellers">All freelancers →</a></div>
+    <div class="grid sellers">${sellerData.sellers.slice(0, 4).map(sellerCard).join('')}</div>
+  </div></section>
+  <section class="section" style="padding-top:0"><div class="wrap"><div class="cta">
+    <div><h2>Ready to get work done — or get hired?</h2>
+    <p>Join as a Buyer to hire through gigs and milestones, or as a Seller to publish packages and earn from your skills.</p></div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn accent" href="#/register">Join WorkNest</a><a class="btn ghost" href="#/how">How it works</a></div>
+  </div></div></section>`;
+  $('#heroSearch').addEventListener('submit', e => {
+    e.preventDefault();
+    location.hash = '#/gigs?q=' + encodeURIComponent($('#heroQ').value.trim());
+  });
+}
+
+/* ---------- gigs browse ---------- */
+async function viewGigs(params) {
+  const state = { q: params.get('q') || '', category: params.get('category') || 'All',
+    sort: params.get('sort') || 'recommended', min: params.get('min') || '', max: params.get('max') || '',
+    page: parseInt(params.get('page')) || 1 };
+  app.innerHTML = `<section class="section"><div class="wrap">
+    <p class="eyebrow">Marketplace</p><h2>Find the right service</h2>
+    <p class="lead" style="margin-bottom:26px">Every gig includes Basic, Standard and Premium packages with clear pricing, delivery time and revisions.</p>
+    <form class="filterBar" id="filters">
+      <input class="grow" id="fQ" placeholder="Search gigs, skills, keywords…" value="${esc(state.q)}">
+      <select id="fCat"><option>All</option>${CATEGORIES.map(c => `<option ${c === state.category ? 'selected' : ''}>${c}</option>`).join('')}</select>
+      <input type="number" id="fMin" placeholder="Min $" min="0" value="${esc(state.min)}">
+      <input type="number" id="fMax" placeholder="Max $" min="0" value="${esc(state.max)}">
+      <select id="fSort">
+        ${[['recommended', 'Recommended'], ['rating', 'Highest rated'], ['price-low', 'Price: low to high'], ['price-high', 'Price: high to low'], ['newest', 'Newest first']]
+          .map(([v, l]) => `<option value="${v}" ${v === state.sort ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+      <button class="btn small" type="submit">Apply</button>
+      <a class="btn small ghost" href="#/gigs">Reset</a>
+    </form>
+    <div id="gigResults"><div class="loading">Loading gigs…</div></div>
+  </div></section>`;
+  const qs = new URLSearchParams({ q: state.q, category: state.category, sort: state.sort, page: state.page, limit: 9 });
+  if (state.min) qs.set('min', state.min);
+  if (state.max) qs.set('max', state.max);
+  const data = await api('/api/gigs?' + qs);
+  const go = patch => {
+    const next = { ...state, ...patch };
+    const p = new URLSearchParams();
+    Object.entries(next).forEach(([k, v]) => { if (v && v !== 'All' && v !== 'recommended') p.set(k, v); });
+    location.hash = '#/gigs' + (p.toString() ? '?' + p : '');
+  };
+  $('#filters').addEventListener('submit', e => {
+    e.preventDefault();
+    go({ q: $('#fQ').value.trim(), category: $('#fCat').value, sort: $('#fSort').value,
+      min: $('#fMin').value, max: $('#fMax').value, page: 1 });
+  });
+  $('#gigResults').innerHTML = data.gigs.length ? `
+    <p class="meta" style="margin-bottom:16px">${data.total} gig${data.total === 1 ? '' : 's'} found · page ${data.page} of ${data.pages}</p>
+    <div class="grid">${data.gigs.map(gigCard).join('')}</div>
+    <div class="pager">
+      <button class="btn ghost small" id="prevPage" ${data.page <= 1 ? 'disabled' : ''}>← Previous</button>
+      <span>${data.page} / ${data.pages}</span>
+      <button class="btn ghost small" id="nextPage" ${data.page >= data.pages ? 'disabled' : ''}>Next →</button>
+    </div>`
+    : emptyState('No gigs match your filters', 'Try a different keyword, category or price range.', '<a class="btn" href="#/gigs">Clear filters</a>');
+  const prev = $('#prevPage'), next = $('#nextPage');
+  if (prev) prev.onclick = () => go({ page: state.page - 1 });
+  if (next) next.onclick = () => go({ page: state.page + 1 });
+}
+
+/* ---------- sellers browse ---------- */
+async function viewSellers(params) {
+  const q = params.get('q') || '';
+  const data = await api('/api/sellers' + (q ? '?q=' + encodeURIComponent(q) : ''));
+  app.innerHTML = `<section class="section"><div class="wrap">
+    <p class="eyebrow">Freelancers</p><h2>Meet our sellers</h2>
+    <p class="lead" style="margin-bottom:26px">Profiles with skills, portfolio, reviews, response time and seller level — hire with confidence.</p>
+    <form class="filterBar" id="sellerSearch"><input class="grow" id="sQ" placeholder="Search by name, skill or headline…" value="${esc(q)}">
+      <button class="btn small" type="submit">Search</button><a class="btn small ghost" href="#/sellers">Reset</a></form>
+    ${data.sellers.length ? `<div class="grid sellers">${data.sellers.map(sellerCard).join('')}</div>`
+      : emptyState('No freelancers found', 'Try searching for a different skill, for example “React” or “Logo”.')}
+  </div></section>`;
+  $('#sellerSearch').addEventListener('submit', e => {
+    e.preventDefault();
+    location.hash = '#/sellers?q=' + encodeURIComponent($('#sQ').value.trim());
+  });
+}
+
+/* ---------- gig detail ---------- */
+async function viewGig(id) {
+  const { gig, reviews, related } = await api('/api/gigs/' + id);
+  let pkgIndex = 1; // Standard highlighted by default
+  let galleryVariant = 0;
+  const saved = savedIds.has(gig.id);
+  app.innerHTML = `<section class="section"><div class="wrap">
+    <p class="meta" style="margin-bottom:14px"><a href="#/gigs">Gigs</a> / <a href="#/gigs?category=${encodeURIComponent(gig.category)}">${esc(gig.category)}</a> / ${esc(gig.title)}</p>
+    <div class="detailGrid">
+      <div>
+        <h2 style="font-size:clamp(26px,3.4vw,38px)">${esc(gig.title)}</h2>
+        <div class="sellerLine" style="margin:16px 0 20px">${avatar(gig.seller)}
+          <div><a href="#/seller/${gig.seller.id}"><b>${esc(gig.seller.name)}</b></a>
+          <small>${esc(gig.seller.headline)} · ${esc(gig.seller.location || 'Remote')}</small></div>
+          ${gig.seller.sellerLevel ? `<span class="level">${esc(gig.seller.sellerLevel)}</span>` : ''}
+          <span style="margin-left:8px">${stars(gig.rating, gig.reviewCount)}</span>
+          <button class="btn small ghost" data-save="${gig.id}" style="margin-left:auto">${saved ? '♥ Saved' : '♡ Save'}</button>
+        </div>
+        <div class="gallery"><div class="main" id="galleryMain">${coverSVG(gig, 0)}</div>
+          <div class="thumbs">${[0, 1, 2].map(v => `<button data-variant="${v}" class="${v === 0 ? 'active' : ''}">${coverSVG(gig, v)}</button>`).join('')}</div>
+        </div>
+        <div class="panel"><h3>About this gig</h3><p>${esc(gig.description)}</p>
+          <div class="tags" style="margin-top:16px">${gig.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div></div>
+        <div class="panel"><h3>Compare packages</h3>
+          <div style="overflow-x:auto"><table class="compareTable">
+            <tr><th></th>${gig.packages.map(p => `<th>${esc(p.name)}<br><small>${esc(p.title)}</small></th>`).join('')}</tr>
+            <tr><td><b>Price</b></td>${gig.packages.map(p => `<td><b>${money(p.price)}</b></td>`).join('')}</tr>
+            <tr><td><b>Delivery</b></td>${gig.packages.map(p => `<td>${p.deliveryDays} days</td>`).join('')}</tr>
+            <tr><td><b>Revisions</b></td>${gig.packages.map(p => `<td>${p.revisions >= 99 ? 'Unlimited' : p.revisions}</td>`).join('')}</tr>
+            <tr><td><b>Includes</b></td>${gig.packages.map(p => `<td style="text-align:left">${p.features.map(f => '✓ ' + esc(f)).join('<br>')}</td>`).join('')}</tr>
+          </table></div></div>
+        <div class="panel"><h3>What the seller needs from you</h3><p>${esc(gig.requirements)}</p></div>
+        <div class="panel"><h3>Reviews for ${esc(gig.seller.name)}</h3>
+          ${reviews.length ? reviews.map(r => `<div class="review">
+            <span class="avatar sm" style="background:hsl(${(r.buyerName.length * 47) % 360},45%,38%)">${esc(initials(r.buyerName))}</span>
+            <div><b>${esc(r.buyerName)}</b> ${stars(r.rating)} <small>· ${fmtDate(r.createdAt)}</small><p>${esc(r.comment)}</p></div></div>`).join('')
+            : '<p>No reviews yet — be the first to order and review.</p>'}
+        </div>
+      </div>
+      <aside>
+        <div class="panel" style="margin-top:0" id="orderPanel"></div>
+        <div class="panel">
+          <div class="sellerLine">${avatar(gig.seller)}<div><b>${esc(gig.seller.name)}</b><small>${esc(gig.seller.headline)}</small></div></div>
+          <div class="factList" style="margin-top:16px">
+            <div><span>Rating</span><b>${gig.seller.rating ? gig.seller.rating.toFixed(1) + ' ★' : 'New'} (${gig.seller.reviewCount})</b></div>
+            <div><span>Response time</span><b>${esc(gig.seller.responseTime || 'within a day')}</b></div>
+            <div><span>Member since</span><b>${memberSince(gig.seller.createdAt)}</b></div>
+            <div><span>Active gigs</span><b>${gig.seller.activeGigs}</b></div>
+          </div>
+          <a class="btn ghost block" style="margin-top:18px" href="#/seller/${gig.seller.id}">View full profile</a>
+        </div>
+      </aside>
+    </div>
+    ${related.length ? `<h2 style="margin-top:52px">Related gigs</h2><div class="grid" style="margin-top:22px">${related.map(gigCard).join('')}</div>` : ''}
+  </div></section>`;
+
+  document.querySelectorAll('[data-variant]').forEach(b => b.onclick = () => {
+    galleryVariant = Number(b.dataset.variant);
+    $('#galleryMain').innerHTML = coverSVG(gig, galleryVariant);
+    document.querySelectorAll('[data-variant]').forEach(x => x.classList.toggle('active', x === b));
+  });
+
+  function renderOrder() {
+    const p = gig.packages[pkgIndex];
+    const isOwn = user && user.id === gig.ownerId;
+    $('#orderPanel').innerHTML = `
+      <div class="pkgTabs">${gig.packages.map((x, i) => `<button data-pkg="${i}" class="${i === pkgIndex ? 'active' : ''}">${esc(x.name)}</button>`).join('')}</div>
+      <div class="pkgPrice"><b>${money(p.price)}</b><span class="level">${esc(p.title)}</span></div>
+      <div class="pkgMeta"><span>🕐 ${p.deliveryDays}-day delivery</span><span>↻ ${p.revisions >= 99 ? 'Unlimited' : p.revisions} revisions</span></div>
+      <ul class="checkList">${p.features.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
+      ${isOwn ? `<a class="btn block" href="#/edit-gig/${gig.id}">Edit your gig</a><p class="hint">This is your gig — buyers see the order form here.</p>`
+        : user && user.role === 'seller' ? `<p class="hint">You are signed in as a Seller. Ordering needs a Buyer account — <a href="#/register" style="color:var(--brand2);font-weight:800">create one</a> to hire.</p>`
+        : user && user.role === 'admin' ? `<p class="hint">Admin view — ordering is disabled for admin accounts.</p>`
+        : `<form id="orderForm">
+            <label>Your budget (USD)</label><input type="number" id="oBudget" min="5" value="${p.price}" required>
+            <label>Delivery days</label><input type="number" id="oDays" min="1" max="90" value="${p.deliveryDays}" required>
+            <label>Tell the seller about your project</label>
+            <textarea id="oMsg" placeholder="Goals, references, deadline, anything the seller should know…" required></textarea>
+            <div id="orderError"></div>
+            <button class="btn block" type="submit" style="margin-top:18px">${user ? 'Send order request' : 'Sign in to order'}</button>
+            <p class="hint">The seller accepts or declines. On accept, a contract with milestones is created automatically.</p>
+          </form>`}`;
+    document.querySelectorAll('[data-pkg]').forEach(b => b.onclick = () => { pkgIndex = Number(b.dataset.pkg); renderOrder(); });
+    const form = $('#orderForm');
+    if (form) form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!user) { toast('Sign in as a Buyer to place an order.'); location.hash = '#/login'; return; }
+      try {
+        await api('/api/proposals', { method: 'POST', body: {
+          gigId: gig.id, packageName: p.name,
+          budget: Number($('#oBudget').value), deliveryDays: Number($('#oDays').value),
+          message: $('#oMsg').value.trim(),
+        } });
+        toast('Order request sent! Track it in My Orders.');
+        location.hash = '#/orders';
+      } catch (err) { $('#orderError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+    });
+  }
+  renderOrder();
+}
+
+/* ---------- seller profile ---------- */
+async function viewSeller(id) {
+  const { seller, gigs, reviews } = await api('/api/sellers/' + id);
+  app.innerHTML = `<section class="section"><div class="wrap">
+    <div class="profileCover">${coverSVG({ title: seller.headline || seller.name, category: (gigs[0] || {}).category || 'Development', hue: seller.avatarHue || 160 }, 1)}</div>
+    <div class="profileHead">${avatar(seller, 'lg')}
+      <div class="who"><h2>${esc(seller.name)} ${seller.sellerLevel ? `<span class="level">${esc(seller.sellerLevel)}</span>` : ''}</h2>
+      <p class="lead" style="font-size:17px;margin:4px 0">${esc(seller.headline || 'Freelancer')}</p>
+      <div>${stars(seller.rating, seller.reviewCount)} <span class="meta" style="display:inline">· 📍 ${esc(seller.location || 'Remote')} · ⏱ Responds ${esc(seller.responseTime || 'within a day')}</span></div></div>
+      ${user && user.id === seller.id ? '<a class="btn" style="margin-left:auto" href="#/profile">Edit profile</a>' : ''}
+    </div>
+    <div class="profileGrid">
+      <div>
+        <div class="panel" style="margin-top:0"><h3>About</h3><p>${esc(seller.bio || 'This seller has not added a bio yet.')}</p>
+          <div class="factList">
+            <div><span>Member since</span><b>${memberSince(seller.createdAt)}</b></div>
+            <div><span>Languages</span><b>${esc((seller.languages || ['English']).join(', '))}</b></div>
+            <div><span>Completed jobs</span><b>${seller.completedJobs}</b></div>
+            <div><span>Active gigs</span><b>${seller.activeGigs}</b></div>
+            <div><span>Response time</span><b>${esc(seller.responseTime || 'within a day')}</b></div>
+          </div></div>
+        <div class="panel"><h3>Skills</h3><div class="tags">${(seller.skills || []).map(s => `<span>${esc(s)}</span>`).join('') || '<p>No skills listed yet.</p>'}</div></div>
+      </div>
+      <div>
+        <div class="panel" style="margin-top:0"><h3>Portfolio</h3>
+          ${(seller.portfolio || []).length ? `<div class="portfolioGrid">${seller.portfolio.map((p, i) => `
+            <div class="portfolioItem"><div class="thumb">${portfolioSVG(p, i)}</div>
+            <div><b>${esc(p.title)}</b><br><small>${esc(p.category)}</small></div></div>`).join('')}</div>`
+            : '<p>No portfolio items yet.</p>'}
+        </div>
+        <h3 style="font-size:22px;margin:28px 0 16px">Gigs by ${esc(seller.name.split(' ')[0])}</h3>
+        ${gigs.length ? `<div class="grid">${gigs.map(gigCard).join('')}</div>` : emptyState('No live gigs', 'This seller has not published any gigs yet.')}
+        <div class="panel"><h3>Reviews (${reviews.length})</h3>
+          ${reviews.length ? reviews.map(r => `<div class="review">
+            <span class="avatar sm" style="background:hsl(${(r.buyerName.length * 47) % 360},45%,38%)">${esc(initials(r.buyerName))}</span>
+            <div><b>${esc(r.buyerName)}</b> ${stars(r.rating)} <small>· ${fmtDate(r.createdAt)}</small><p>${esc(r.comment)}</p></div></div>`).join('')
+            : '<p>No reviews yet.</p>'}
+        </div>
+      </div>
+    </div>
+  </div></section>`;
+}
+
+/* ---------- how it works ---------- */
+function viewHow() {
+  app.innerHTML = `<section class="section"><div class="wrap">
+    <p class="eyebrow">How WorkNest works</p><h2>Two account types, one clear workflow</h2>
+    <p class="lead" style="margin-bottom:32px">Buyers and Sellers have separate dashboards and permissions, enforced on the server. Admins moderate the marketplace separately.</p>
+    <div class="howGrid">
+      <div class="howCard"><div class="catIcon" style="background:#d9f5e3">🛒</div><h3>For Buyers</h3>
+        <ol><li>Browse gigs and compare Basic / Standard / Premium packages.</li>
+        <li>Send an order request with your budget and project details.</li>
+        <li>When the seller accepts, a contract with milestones is created.</li>
+        <li>Chat in the contract, approve submitted work, release milestones.</li>
+        <li>Complete the contract and leave a star review.</li></ol>
+        <a class="btn" href="#/register">Join as Buyer</a></div>
+      <div class="howCard"><div class="catIcon" style="background:#fef3c7">🚀</div><h3>For Sellers</h3>
+        <ol><li>Create a profile with skills, languages and portfolio.</li>
+        <li>Publish gigs with three priced packages and requirements.</li>
+        <li>Receive order requests — accept or decline from your dashboard.</li>
+        <li>Submit milestone work, handle revisions, get paid on approval.</li>
+        <li>Track earnings, orders and reviews in your seller dashboard.</li></ol>
+        <a class="btn accent" href="#/register">Become a Seller</a></div>
+    </div>
+    <div class="panel"><h3>Milestones keep everyone safe</h3>
+      <p>Every contract is split into milestones with amounts and due dates. The seller submits work, the buyer approves (releasing payment) or requests a revision with notes. Progress is visible to both sides at all times.</p></div>
+  </div></section>`;
+}
+
+/* ---------- auth ---------- */
+function viewLogin() {
+  if (user) { location.hash = '#/dashboard'; return; }
+  app.innerHTML = `<section class="section"><div class="wrap authWrap">
+    <p class="eyebrow">Welcome back</p><h2>Sign in to WorkNest</h2>
+    <div class="panel"><form id="loginForm">
+      <label>Email</label><input type="email" id="lEmail" required placeholder="you@example.com">
+      <label>Password</label><input type="password" id="lPass" required placeholder="Your password">
+      <div id="authError"></div>
+      <button class="btn block" type="submit" style="margin-top:20px">Sign in</button>
+      <p class="hint" style="text-align:center;margin-top:16px">New to WorkNest? <a href="#/register" style="color:var(--brand2);font-weight:800">Create an account</a></p>
+    </form></div></div></section>`;
+  $('#loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#lEmail').value.trim(), password: $('#lPass').value } });
+      setSession(d.token, d.user); await loadSaved();
+      toast(`Welcome back, ${d.user.name.split(' ')[0]}!`);
+      location.hash = d.user.role === 'admin' ? '#/admin' : '#/dashboard';
+    } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  });
+}
+function viewRegister() {
+  if (user) { location.hash = '#/dashboard'; return; }
+  let role = 'buyer';
+  app.innerHTML = `<section class="section"><div class="wrap authWrap">
+    <p class="eyebrow">Join WorkNest</p><h2>Create your account</h2>
+    <p class="lead" style="font-size:16px">Choose how you will use WorkNest. Buyer and Seller accounts have separate dashboards and permissions.</p>
+    <div class="panel">
+      <label style="margin-top:0">I am joining as a…</label>
+      <div class="rolePick">
+        <button type="button" class="roleCard active" data-role="buyer"><span class="ico">🛒</span><b>Buyer</b>
+          <p>I want to hire freelancers, place orders and manage contracts.</p></button>
+        <button type="button" class="roleCard" data-role="seller"><span class="ico">🚀</span><b>Seller</b>
+          <p>I want to publish gigs, receive orders and earn from my skills.</p></button>
+      </div>
+      <form id="regForm">
+        <div class="formRow"><div><label>Full name</label><input id="rName" required placeholder="Your name"></div>
+        <div><label>Location</label><input id="rLoc" placeholder="City, Country"></div></div>
+        <label>Email</label><input type="email" id="rEmail" required placeholder="you@example.com">
+        <label>Password</label><input type="password" id="rPass" required minlength="8" placeholder="At least 8 characters">
+        <div id="sellerFields" class="hidden">
+          <label>Professional headline</label><input id="rHeadline" placeholder="e.g. React Developer & UI Designer">
+          <label>Skills (comma separated)</label><input id="rSkills" placeholder="React, Node.js, Figma">
+        </div>
+        <label>About you</label><textarea id="rBio" placeholder="A short introduction buyers or sellers will see on your profile."></textarea>
+        <div id="authError"></div>
+        <button class="btn block" type="submit" style="margin-top:20px" id="regBtn">Create Buyer account</button>
+        <p class="hint" style="text-align:center;margin-top:16px">Already have an account? <a href="#/login" style="color:var(--brand2);font-weight:800">Sign in</a></p>
+      </form>
+    </div></div></section>`;
+  document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => {
+    role = b.dataset.role;
+    document.querySelectorAll('[data-role]').forEach(x => x.classList.toggle('active', x === b));
+    $('#sellerFields').classList.toggle('hidden', role !== 'seller');
+    $('#regBtn').textContent = role === 'seller' ? 'Create Seller account' : 'Create Buyer account';
+  });
+  $('#regForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const d = await api('/api/auth/register', { method: 'POST', body: {
+        name: $('#rName').value.trim(), email: $('#rEmail').value.trim(), password: $('#rPass').value,
+        role, location: $('#rLoc').value.trim(), bio: $('#rBio').value.trim(),
+        headline: role === 'seller' ? $('#rHeadline').value.trim() : '',
+        skills: role === 'seller' ? $('#rSkills').value.split(',').map(s => s.trim()).filter(Boolean) : [],
+      } });
+      setSession(d.token, d.user); await loadSaved();
+      toast(role === 'seller' ? 'Seller account created — publish your first gig!' : 'Buyer account created — start browsing gigs!');
+      location.hash = role === 'seller' ? '#/create-gig' : '#/gigs';
+    } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  });
+}
+
+/* ---------- dashboard shell ---------- */
+function dashShell(active, title, subtitle, content) {
+  const links = [
+    ['dashboard', '#/dashboard', '🏠 Dashboard'],
+    ['orders', '#/orders', user.role === 'seller' ? '📦 Orders & requests' : '📦 My orders'],
+    ...(user.role === 'seller' ? [['mygigs', '#/my-gigs', '🎯 My gigs'], ['earnings', '#/earnings', '💰 Earnings']] : []),
+    ['saved', '#/saved', '♥ Saved gigs'],
+    ['notifications', '#/notifications', '🔔 Notifications'],
+    ['profile', '#/profile', '👤 Profile'],
+    ...(user.role === 'admin' ? [['admin', '#/admin', '🛡️ Admin']] : []),
+  ];
+  app.innerHTML = `<section class="section"><div class="wrap">
+    <p class="eyebrow">${esc(user.role)} account</p><h2>${esc(title)}</h2>
+    <p class="lead" style="font-size:16px;margin-bottom:28px">${esc(subtitle)}</p>
+    <div class="dashLayout">
+      <aside class="sideNav">${links.map(([k, href, label]) => `<a href="${href}" class="${k === active ? 'active' : ''}">${label}</a>`).join('')}
+        <a href="#" id="logoutLink">↩ Sign out</a></aside>
+      <div id="dashContent">${content}</div>
+    </div></div></section>`;
+  $('#logoutLink').addEventListener('click', e => {
+    e.preventDefault(); setSession('', null); toast('Signed out. See you soon!'); location.hash = '#/';
+  });
+}
+function requireAuth() {
+  if (!user) { toast('Please sign in to continue.'); location.hash = '#/login'; return false; }
+  return true;
+}
+
+async function viewDashboard() {
+  if (!requireAuth()) return;
+  if (user.role === 'admin') { location.hash = '#/admin'; return; }
+  const [dash, proposals, contracts] = await Promise.all([
+    api('/api/dashboard'), api('/api/proposals'), api('/api/contracts')]);
+  const s = dash.stats;
+  const pending = proposals.proposals.filter(p => p.status === 'pending');
+  const active = contracts.contracts.filter(c => c.status === 'active');
+  dashShell('dashboard', `Welcome, ${user.name.split(' ')[0]}`,
+    user.role === 'seller' ? 'Your seller hub: earnings, order requests, gigs and active contracts.'
+      : 'Your buyer hub: orders, contracts, milestones and saved gigs.', `
+    <div class="statGrid">
+      ${user.role === 'seller' ? `
+        <div class="statCard"><span>Earnings released</span><b>${money(s.released)}</b><small>from approved milestones</small></div>
+        <div class="statCard"><span>Pending in contracts</span><b>${money(s.pending)}</b><small>awaiting submission / approval</small></div>
+        <div class="statCard"><span>Order requests</span><b>${s.pendingProposals}</b><small>waiting for your decision</small></div>
+        <div class="statCard"><span>Live gigs</span><b>${s.gigs}</b><small><a href="#/create-gig" style="color:var(--brand2);font-weight:800">Publish another →</a></small></div>`
+      : `
+        <div class="statCard"><span>Active contracts</span><b>${s.activeContracts}</b><small>in progress now</small></div>
+        <div class="statCard"><span>Completed</span><b>${s.completedContracts}</b><small>finished projects</small></div>
+        <div class="statCard"><span>Paid out</span><b>${money(s.released)}</b><small>released milestones</small></div>
+        <div class="statCard"><span>Saved gigs</span><b>${s.saved}</b><small><a href="#/saved" style="color:var(--brand2);font-weight:800">View wishlist →</a></small></div>`}
+    </div>
+    <h3 style="font-size:21px;margin-bottom:14px">${user.role === 'seller' ? 'Order requests needing action' : 'Pending order requests'}</h3>
+    <div class="list" style="margin-bottom:30px">${pending.length ? pending.slice(0, 4).map(p => proposalCard(p)).join('')
+      : emptyState('Nothing pending', user.role === 'seller' ? 'New buyer requests will appear here.' : 'Browse gigs and send your first order request.',
+          user.role === 'buyer' ? '<a class="btn" href="#/gigs">Browse gigs</a>' : '')}</div>
+    <h3 style="font-size:21px;margin-bottom:14px">Active contracts</h3>
+    <div class="list">${active.length ? active.map(contractCard).join('')
+      : emptyState('No active contracts', 'Accepted proposals automatically become contracts with milestones.')}</div>`);
+  bindProposalActions();
+}
+function proposalCard(p) {
+  const other = user.id === p.sellerId ? p.buyer : p.seller;
+  return `<div class="rowCard"><div class="top">
+      <div><b>${esc(p.gigTitle)}</b>
+        <div class="meta"><span>${user.id === p.sellerId ? 'From buyer' : 'Seller'}: <b>${esc(other ? other.name : '')}</b></span>
+        <span>Package: ${esc(p.packageName)}</span><span>Budget: <b>${money(p.budget)}</b></span>
+        <span>Delivery: ${p.deliveryDays} days</span><span>${fmtDate(p.createdAt)}</span></div></div>
+      ${statusPill(p.status)}</div>
+    <p>${esc(p.message)}</p>
+    <div class="actions">
+      ${p.status === 'pending' && user.id === p.sellerId ? `
+        <button class="btn small" data-proposal="${p.id}" data-action="accept">Accept & create contract</button>
+        <button class="btn small danger" data-proposal="${p.id}" data-action="decline">Decline</button>` : ''}
+      ${p.status === 'pending' && user.id === p.buyerId ? `
+        <button class="btn small danger" data-proposal="${p.id}" data-action="withdraw">Withdraw request</button>` : ''}
+      <button class="btn small ghost" data-chat="${p.id}">💬 Message</button>
+    </div>
+    <div id="chat-${p.id}" class="hidden" style="margin-top:16px"></div>
+  </div>`;
+}
+function contractCard(c) {
+  const other = user.id === c.sellerId ? c.buyer : c.seller;
+  return `<div class="rowCard"><div class="top">
+      <div><b><a href="#/contract/${c.id}">${esc(c.gigTitle)}</a></b>
+        <div class="meta"><span>${user.id === c.sellerId ? 'Buyer' : 'Seller'}: <b>${esc(other ? other.name : '')}</b></span>
+        <span>Package: ${esc(c.packageName)}</span><span>Amount: <b>${money(c.amount)}</b></span>
+        <span>Released: <b>${money(c.releasedAmount)}</b></span><span>Started ${fmtDate(c.createdAt)}</span></div></div>
+      ${statusPill(c.status)}</div>
+    <div class="progress"><i style="width:${c.progress}%"></i></div>
+    <div class="meta"><span>${c.progress}% of milestones released</span>
+      <span>${c.milestones.filter(m => m.status === 'released').length}/${c.milestones.length} milestones</span></div>
+    <div class="actions"><a class="btn small" href="#/contract/${c.id}">Open contract</a></div>
+  </div>`;
+}
+function bindProposalActions() {
+  document.querySelectorAll('[data-proposal]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const d = await api('/api/proposals/' + b.dataset.proposal, { method: 'PATCH', body: { action: b.dataset.action } });
+      if (d.contract) { toast('Proposal accepted — contract created with milestones!'); location.hash = '#/contract/' + d.contract.id; }
+      else { toast('Proposal ' + d.proposal.status + '.'); router(); }
+    } catch (err) { toast(err.message); b.disabled = false; }
+  });
+  document.querySelectorAll('[data-chat]').forEach(b => b.onclick = async () => {
+    const box = document.getElementById('chat-' + b.dataset.chat);
+    if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    box.innerHTML = '<div class="loading">Loading messages…</div>';
+    try {
+      const { messages } = await api(`/api/proposals/${b.dataset.chat}/messages`);
+      box.innerHTML = `<div class="chat">${messages.length ? messages.map(m => msgHTML(m)).join('') : '<p class="meta">No messages yet — say hello.</p>'}</div>
+        <form class="chatForm" data-chat-form="${b.dataset.chat}"><input placeholder="Write a message…" required><button class="btn small" type="submit">Send</button></form>`;
+      box.querySelector('form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const input = e.target.querySelector('input');
+        try {
+          await api(`/api/proposals/${b.dataset.chat}/messages`, { method: 'POST', body: { text: input.value.trim() } });
+          b.click(); b.click();
+        } catch (err) { toast(err.message); }
+      });
+    } catch (err) { box.innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  });
+}
+const msgHTML = m => `<div class="msg ${user && m.senderId === user.id ? 'mine' : ''}">
+  <small>${esc(m.senderName)} · ${fmtDate(m.createdAt)}</small>${esc(m.text)}</div>`;
+
+async function viewOrders() {
+  if (!requireAuth()) return;
+  const [proposals, contracts] = await Promise.all([api('/api/proposals'), api('/api/contracts')]);
+  dashShell('orders', user.role === 'seller' ? 'Orders & requests' : 'My orders',
+    'Order requests, contracts and milestone progress in one place.', `
+    <h3 style="font-size:21px;margin-bottom:14px">Contracts (${contracts.contracts.length})</h3>
+    <div class="list" style="margin-bottom:32px">${contracts.contracts.length ? contracts.contracts.map(contractCard).join('')
+      : emptyState('No contracts yet', 'When a proposal is accepted, the contract appears here automatically.')}</div>
+    <h3 style="font-size:21px;margin-bottom:14px">${user.role === 'seller' ? 'Order requests received' : 'Order requests sent'} (${proposals.proposals.length})</h3>
+    <div class="list">${proposals.proposals.length ? proposals.proposals.map(proposalCard).join('')
+      : emptyState('No order requests yet', user.role === 'buyer' ? 'Find a gig you like and send an order request.' : 'Publish gigs so buyers can send you requests.',
+          user.role === 'buyer' ? '<a class="btn" href="#/gigs">Browse gigs</a>' : '<a class="btn" href="#/create-gig">Publish a gig</a>')}</div>`);
+  bindProposalActions();
+}
+async function viewMyGigs() {
+  if (!requireAuth()) return;
+  if (user.role !== 'seller') { toast('My Gigs is for Seller accounts.'); location.hash = '#/dashboard'; return; }
+  const { gigs } = await api('/api/my/gigs');
+  dashShell('mygigs', 'My gigs', 'Publish, edit or remove your services. New gigs go live immediately.', `
+    <div style="margin-bottom:20px"><a class="btn accent" href="#/create-gig">+ Publish new gig</a></div>
+    ${gigs.length ? `<div class="list">${gigs.map(g => `<div class="rowCard"><div class="top">
+      <div style="display:flex;gap:16px;align-items:center"><div style="width:120px;height:76px;border-radius:12px;overflow:hidden;flex:none">${coverSVG(g)}</div>
+      <div><b><a href="#/gig/${g.id}">${esc(g.title)}</a></b>
+      <div class="meta"><span>${esc(g.category)}</span><span>From <b>${money(g.price)}</b></span>
+      <span>${g.orders || 0} orders</span><span>${g.views || 0} views</span><span>${stars(g.rating, g.reviewCount)}</span></div></div></div>
+      ${statusPill(g.status)}</div>
+      <div class="actions"><a class="btn small ghost" href="#/gig/${g.id}">View</a>
+      <a class="btn small" href="#/edit-gig/${g.id}">Edit gig</a>
+      <button class="btn small danger" data-delete-gig="${g.id}">Delete</button></div></div>`).join('')}</div>`
+      : emptyState('No gigs yet', 'Publish your first gig with Basic, Standard and Premium packages.', '<a class="btn accent" href="#/create-gig">Publish a gig</a>')}`);
+  document.querySelectorAll('[data-delete-gig]').forEach(b => b.onclick = async () => {
+    if (!confirm('Delete this gig permanently?')) return;
+    try { await api('/api/gigs/' + b.dataset.deleteGig, { method: 'DELETE' }); toast('Gig deleted.'); router(); }
+    catch (err) { toast(err.message); }
+  });
+}
+async function viewEarnings() {
+  if (!requireAuth()) return;
+  if (user.role !== 'seller') { toast('Earnings is for Seller accounts.'); location.hash = '#/dashboard'; return; }
+  const [dash, contracts] = await Promise.all([api('/api/dashboard'), api('/api/contracts')]);
+  const s = dash.stats;
+  const max = Math.max(1, ...dash.earningsByMonth.map(m => m.amount));
+  dashShell('earnings', 'Earnings', 'Released milestone payments, pending contract value and monthly history.', `
+    <div class="statGrid">
+      <div class="statCard"><span>Total released</span><b>${money(s.released)}</b><small>approved by buyers</small></div>
+      <div class="statCard"><span>Pending in contracts</span><b>${money(s.pending)}</b><small>not yet released</small></div>
+      <div class="statCard"><span>Completed contracts</span><b>${s.completedContracts}</b><small>finished projects</small></div>
+      <div class="statCard"><span>Active contracts</span><b>${s.activeContracts}</b><small>in progress</small></div>
+    </div>
+    <div class="panel" style="margin-top:0"><h3>Earnings by month</h3>
+      ${dash.earningsByMonth.length ? `<div class="bars">${dash.earningsByMonth.map(m => `
+        <div><b>${money(m.amount)}</b><i style="height:${Math.max(8, m.amount / max * 105)}px"></i><small>${esc(m.month)}</small></div>`).join('')}</div>`
+        : '<p>No released earnings yet. Complete milestones and buyers release payment on approval.</p>'}
+    </div>
+    <h3 style="font-size:21px;margin:28px 0 14px">Contract income</h3>
+    <div class="list">${contracts.contracts.length ? contracts.contracts.map(contractCard).join('')
+      : emptyState('No contracts yet', 'Accept an order request to start earning.')}</div>`);
+}
+async function viewSaved() {
+  if (!requireAuth()) return;
+  const { gigs } = await api('/api/favorites');
+  dashShell('saved', 'Saved gigs', 'Your wishlist — gigs you bookmarked for later.', `
+    ${gigs.length ? `<div class="grid">${gigs.map(gigCard).join('')}</div>`
+      : emptyState('No saved gigs yet', 'Tap the heart on any gig to save it here.', '<a class="btn" href="#/gigs">Browse gigs</a>')}`);
+}
+async function viewNotifications() {
+  if (!requireAuth()) return;
+  const { notifications } = await api('/api/notifications');
+  dashShell('notifications', 'Notifications', 'Order requests, milestone updates, messages and reviews.', `
+    ${notifications.length ? `<div style="margin-bottom:16px"><button class="btn small ghost" id="markRead">Mark all as read</button></div>
+    <div class="list">${notifications.map(n => `<a class="rowCard" href="${esc(n.link || '#/dashboard')}" style="${n.read ? 'opacity:.72' : 'border-color:#bfe3d2'}">
+      <div class="top"><div><b>${n.read ? '' : '● '}${esc(n.text)}</b><div class="meta"><span>${fmtDate(n.createdAt)}</span></div></div></div></a>`).join('')}</div>`
+      : emptyState('No notifications', 'Updates about your orders and contracts will appear here.')}`);
+  const btn = $('#markRead');
+  if (btn) btn.onclick = async () => { await api('/api/notifications/read', { method: 'PATCH' }); renderAuth(); router(); };
+}
+
+/* ---------- contract detail: milestones + chat + review ---------- */
+async function viewContract(id) {
+  if (!requireAuth()) return;
+  const { contract: c, messages } = await api('/api/contracts/' + id);
+  const isBuyer = user.id === c.buyerId, isSeller = user.id === c.sellerId;
+  const other = isSeller ? c.buyer : c.seller;
+  dashShell('orders', 'Contract', c.gigTitle, `
+    <div class="rowCard"><div class="top">
+      <div><b style="font-size:19px">${esc(c.gigTitle)}</b>
+        <div class="meta"><span>${isSeller ? 'Buyer' : 'Seller'}: <b>${esc(other ? other.name : '')}</b></span>
+        <span>Package: ${esc(c.packageName)}</span><span>Contract amount: <b>${money(c.amount)}</b></span>
+        <span>Released: <b>${money(c.releasedAmount)}</b></span><span>Started ${fmtDate(c.createdAt)}</span></div></div>
+      ${statusPill(c.status)}</div>
+      <div class="progress"><i style="width:${c.progress}%"></i></div>
+      <div class="meta"><span>${c.progress}% complete</span>
+      <span>${c.milestones.filter(m => m.status === 'released').length} of ${c.milestones.length} milestones released</span></div>
+      <div class="actions">
+        ${isBuyer && c.status === 'active' ? '<button class="btn small" id="completeBtn">Complete contract</button>' : ''}
+        ${c.status === 'active' && (isBuyer || isSeller) ? '<button class="btn small danger" id="cancelBtn">Cancel contract</button>' : ''}
+        <a class="btn small ghost" href="#/gig/${c.gigId}">View gig</a>
+      </div>
+      <div id="contractError"></div>
+    </div>
+
+    <div class="panel"><h3>Milestones</h3>
+      ${c.milestones.map(m => milestoneHTML(m, c, isBuyer, isSeller)).join('') || '<p>No milestones yet.</p>'}
+      ${isBuyer && c.status === 'active' ? `<form id="addMilestone" style="margin-top:22px;border-top:1px dashed var(--line);padding-top:8px">
+        <h4>Add a milestone</h4>
+        <div class="formRow"><div><label>Title</label><input id="mTitle" placeholder="e.g. Homepage design" required></div>
+        <div><label>Amount (USD)</label><input type="number" id="mAmount" min="1" placeholder="100" required></div></div>
+        <label>Due date</label><input type="date" id="mDue">
+        <button class="btn small" type="submit" style="margin-top:16px">Add milestone</button></form>` : ''}
+    </div>
+
+    ${c.status === 'completed' ? `<div class="panel"><h3>Review</h3>
+      ${c.review ? `<div class="review"><span class="avatar sm" style="background:hsl(160,45%,32%)">${esc(initials(c.review.buyerName))}</span>
+        <div><b>${esc(c.review.buyerName)}</b> ${stars(c.review.rating)} <small>· ${fmtDate(c.review.createdAt)}</small>
+        <p>${esc(c.review.comment)}</p></div></div>`
+      : isBuyer ? `<form id="reviewForm"><label>Your rating</label>
+          <select id="rRating"><option value="5">★★★★★ Excellent</option><option value="4">★★★★ Very good</option>
+          <option value="3">★★★ Good</option><option value="2">★★ Fair</option><option value="1">★ Poor</option></select>
+          <label>Comment</label><textarea id="rComment" placeholder="How was working with this seller?" required></textarea>
+          <button class="btn" type="submit" style="margin-top:16px">Publish review</button></form>`
+      : '<p>Waiting for the buyer to leave a review.</p>'}
+    </div>` : ''}
+
+    <div class="panel"><h3>Messages with ${esc(other ? other.name : '')}</h3>
+      <div class="chat" id="chatBox">${messages.length ? messages.map(msgHTML).join('') : '<p class="meta">No messages yet — start the conversation.</p>'}</div>
+      <form class="chatForm" id="chatForm"><input id="chatInput" placeholder="Write a message…" required>
+        <button class="btn" type="submit">Send</button></form>
+    </div>`);
+
+  const chatBox = $('#chatBox'); chatBox.scrollTop = chatBox.scrollHeight;
+  $('#chatForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const d = await api(`/api/contracts/${c.id}/messages`, { method: 'POST', body: { text: $('#chatInput').value.trim() } });
+      if (chatBox.querySelector('.meta')) chatBox.innerHTML = '';
+      chatBox.insertAdjacentHTML('beforeend', msgHTML(d.message));
+      chatBox.scrollTop = chatBox.scrollHeight;
+      $('#chatInput').value = '';
+    } catch (err) { toast(err.message); }
+  });
+  const completeBtn = $('#completeBtn');
+  if (completeBtn) completeBtn.onclick = async () => {
+    try { await api('/api/contracts/' + c.id, { method: 'PATCH', body: { action: 'complete' } });
+      toast('Contract completed! You can now leave a review.'); router(); }
+    catch (err) { $('#contractError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  };
+  const cancelBtn = $('#cancelBtn');
+  if (cancelBtn) cancelBtn.onclick = async () => {
+    if (!confirm('Cancel this contract?')) return;
+    try { await api('/api/contracts/' + c.id, { method: 'PATCH', body: { action: 'cancel' } });
+      toast('Contract cancelled.'); router(); }
+    catch (err) { toast(err.message); }
+  };
+  const addForm = $('#addMilestone');
+  if (addForm) addForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      await api(`/api/contracts/${c.id}/milestones`, { method: 'POST', body: {
+        title: $('#mTitle').value.trim(), amount: Number($('#mAmount').value), dueDate: $('#mDue').value } });
+      toast('Milestone added.'); router();
+    } catch (err) { toast(err.message); }
+  });
+  const reviewForm = $('#reviewForm');
+  if (reviewForm) reviewForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      await api(`/api/contracts/${c.id}/review`, { method: 'POST', body: {
+        rating: Number($('#rRating').value), comment: $('#rComment').value.trim() } });
+      toast('Review published. Thank you!'); router();
+    } catch (err) { toast(err.message); }
+  });
+  bindMilestoneActions(c);
+}
+function milestoneHTML(m, c, isBuyer, isSeller) {
+  const overdue = m.dueDate && m.status !== 'released' && new Date(m.dueDate) < new Date();
+  return `<div class="milestone"><div class="top">
+      <div><b>${esc(m.title)}</b>
+        <div class="meta"><span>Amount: <b>${money(m.amount)}</b></span>
+        <span>Due: ${fmtDate(m.dueDate)}${overdue ? ' <b style="color:var(--danger)">(overdue)</b>' : ''}</span>
+        ${m.releasedAt ? `<span>Released ${fmtDate(m.releasedAt)}</span>` : ''}</div></div>
+      ${statusPill(m.status)}</div>
+    ${m.submissionNote ? `<div class="note"><b>Seller submission:</b> ${esc(m.submissionNote)}</div>` : ''}
+    ${m.status === 'revision' && m.revisionNote ? `<div class="note revision"><b>Revision requested:</b> ${esc(m.revisionNote)}</div>` : ''}
+    <div class="actions">
+      ${isSeller && ['pending', 'revision'].includes(m.status) && c.status === 'active'
+        ? `<button class="btn small" data-ms-submit="${m.id}">Submit work</button>` : ''}
+      ${isBuyer && m.status === 'submitted' ? `
+        <button class="btn small" data-ms-approve="${m.id}">Approve & release ${money(m.amount)}</button>
+        <button class="btn small ghost" data-ms-revision="${m.id}">Request revision</button>` : ''}
+      ${isBuyer && m.status === 'pending' && c.status === 'active' ? `
+        <button class="btn small ghost" data-ms-edit="${m.id}">Edit</button>
+        <button class="btn small danger" data-ms-delete="${m.id}">Delete</button>` : ''}
+    </div>
+    <div id="ms-form-${m.id}"></div>
+  </div>`;
+}
+function bindMilestoneActions(c) {
+  const inlineForm = (mid, label, placeholder, onSubmit) => {
+    const box = document.getElementById('ms-form-' + mid);
+    box.innerHTML = `<form style="margin-top:14px"><label>${label}</label>
+      <textarea required placeholder="${placeholder}"></textarea>
+      <div class="actions"><button class="btn small" type="submit">Confirm</button>
+      <button class="btn small ghost" type="button" data-cancel>Cancel</button></div></form>`;
+    box.querySelector('[data-cancel]').onclick = () => { box.innerHTML = ''; };
+    box.querySelector('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      try { await onSubmit(box.querySelector('textarea').value.trim()); router(); }
+      catch (err) { toast(err.message); }
+    });
+  };
+  document.querySelectorAll('[data-ms-submit]').forEach(b => b.onclick = () =>
+    inlineForm(b.dataset.msSubmit, 'Submission note (links, what you delivered…)', 'e.g. Delivered the homepage — preview link and source files attached.',
+      async note => { await api(`/api/milestones/${b.dataset.msSubmit}/submit`, { method: 'POST', body: { note } }); toast('Work submitted for buyer approval.'); }));
+  document.querySelectorAll('[data-ms-revision]').forEach(b => b.onclick = () =>
+    inlineForm(b.dataset.msRevision, 'What needs to change?', 'Describe the changes clearly so the seller can fix them in one round.',
+      async note => { await api(`/api/milestones/${b.dataset.msRevision}/revision`, { method: 'POST', body: { note } }); toast('Revision requested.'); }));
+  document.querySelectorAll('[data-ms-approve]').forEach(b => b.onclick = async () => {
+    if (!confirm('Approve this milestone and release payment to the seller?')) return;
+    try { await api(`/api/milestones/${b.dataset.msApprove}/approve`, { method: 'POST', body: {} });
+      toast('Milestone approved — payment released.'); router(); }
+    catch (err) { toast(err.message); }
+  });
+  document.querySelectorAll('[data-ms-delete]').forEach(b => b.onclick = async () => {
+    if (!confirm('Delete this milestone?')) return;
+    try { await api('/api/milestones/' + b.dataset.msDelete, { method: 'DELETE' }); toast('Milestone deleted.'); router(); }
+    catch (err) { toast(err.message); }
+  });
+  document.querySelectorAll('[data-ms-edit]').forEach(b => b.onclick = () => {
+    const m = c.milestones.find(x => x.id === b.dataset.msEdit);
+    const box = document.getElementById('ms-form-' + m.id);
+    box.innerHTML = `<form style="margin-top:14px">
+      <div class="formRow"><div><label>Title</label><input id="eTitle" value="${esc(m.title)}"></div>
+      <div><label>Amount (USD)</label><input type="number" id="eAmount" min="1" value="${m.amount}"></div></div>
+      <label>Due date</label><input type="date" id="eDue" value="${esc(m.dueDate || '')}">
+      <div class="actions"><button class="btn small" type="submit">Save milestone</button>
+      <button class="btn small ghost" type="button" data-cancel>Cancel</button></div></form>`;
+    box.querySelector('[data-cancel]').onclick = () => { box.innerHTML = ''; };
+    box.querySelector('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      try {
+        await api('/api/milestones/' + m.id, { method: 'PATCH', body: {
+          title: box.querySelector('#eTitle').value.trim(),
+          amount: Number(box.querySelector('#eAmount').value),
+          dueDate: box.querySelector('#eDue').value } });
+        toast('Milestone updated.'); router();
+      } catch (err) { toast(err.message); }
+    });
+  });
+}
+
+/* ---------- profile edit ---------- */
+async function viewProfile() {
+  if (!requireAuth()) return;
+  const { user: me } = await api('/api/auth/me');
+  user = me; localStorage.setItem('wn_user', JSON.stringify(me));
+  const portfolioText = (me.portfolio || []).map(p => `${p.title} | ${p.category}`).join('\n');
+  dashShell('profile', 'My profile', 'This is what buyers and sellers see about you on WorkNest.', `
+    <div class="panel" style="margin-top:0">
+      <div class="sellerLine">${avatar(me)}<div><b>${esc(me.name)}</b><small>${esc(me.email)} · ${esc(me.role)} account · member since ${memberSince(me.createdAt)}</small></div>
+      ${me.role === 'seller' ? `<a class="btn small ghost" style="margin-left:auto" href="#/seller/${me.id}">View public profile</a>` : ''}</div>
+      <form id="profileForm">
+        <div class="formRow"><div><label>Full name</label><input id="pName" value="${esc(me.name)}" required></div>
+        <div><label>Location</label><input id="pLoc" value="${esc(me.location || '')}" placeholder="City, Country"></div></div>
+        <label>Headline</label><input id="pHeadline" value="${esc(me.headline || '')}" placeholder="${me.role === 'seller' ? 'e.g. Full Stack Developer' : 'e.g. Startup Founder'}">
+        <label>Bio</label><textarea id="pBio" placeholder="Tell people about your experience and what you are looking for.">${esc(me.bio || '')}</textarea>
+        ${me.role === 'seller' ? `
+        <label>Skills (comma separated)</label><input id="pSkills" value="${esc((me.skills || []).join(', '))}" placeholder="React, Node.js, Figma">
+        <div class="formRow"><div><label>Languages (comma separated)</label><input id="pLangs" value="${esc((me.languages || ['English']).join(', '))}"></div>
+        <div><label>Response time</label><select id="pResp">
+          ${['within an hour', 'within a few hours', 'within a day', 'within 2 days'].map(r => `<option ${r === me.responseTime ? 'selected' : ''}>${r}</option>`).join('')}
+        </select></div></div>
+        <label>Portfolio items (one per line: Title | Category)</label>
+        <textarea id="pPortfolio" placeholder="SaaS Dashboard | Development&#10;Brand Identity | Design">${esc(portfolioText)}</textarea>
+        <p class="hint">Categories: ${CATEGORIES.join(', ')}</p>` : ''}
+        <div id="profileError"></div>
+        <button class="btn" type="submit" style="margin-top:20px">Save profile</button>
+      </form>
+    </div>`);
+  $('#profileForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = { name: $('#pName').value.trim(), location: $('#pLoc').value.trim(),
+      headline: $('#pHeadline').value.trim(), bio: $('#pBio').value.trim() };
+    if (me.role === 'seller') {
+      body.skills = $('#pSkills').value.split(',').map(s => s.trim()).filter(Boolean);
+      body.languages = $('#pLangs').value.split(',').map(s => s.trim()).filter(Boolean);
+      body.responseTime = $('#pResp').value;
+      body.portfolio = $('#pPortfolio').value.split('\n').map(line => {
+        const [title, category] = line.split('|').map(x => (x || '').trim());
+        return { title, category: CATEGORIES.includes(category) ? category : 'Development' };
+      }).filter(p => p.title);
+    }
+    try {
+      const d = await api('/api/profile', { method: 'PATCH', body });
+      user = d.user; localStorage.setItem('wn_user', JSON.stringify(d.user)); renderAuth();
+      toast('Profile saved.');
+    } catch (err) { $('#profileError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  });
+}
+
+/* ---------- gig create / edit wizard (multi-step) ---------- */
+async function viewGigEditor(editId) {
+  if (!requireAuth()) return;
+  if (user.role !== 'seller') { toast('Publishing gigs is for Seller accounts.'); location.hash = '#/dashboard'; return; }
+  let gig = null;
+  if (editId) {
+    const data = await api('/api/gigs/' + editId);
+    gig = data.gig;
+    if (gig.ownerId !== user.id) { toast('You can only edit your own gigs.'); location.hash = '#/my-gigs'; return; }
+  }
+  const draft = {
+    title: gig ? gig.title : '', category: gig ? gig.category : 'Development',
+    description: gig ? gig.description : '', tags: gig ? gig.tags.join(', ') : '',
+    requirements: gig ? gig.requirements : 'Please share your goals, reference links, brand assets and deadline.',
+    packages: gig ? gig.packages.map(p => ({ ...p, features: p.features.join('\n') })) : [
+      { name: 'Basic', title: 'Starter', price: 50, deliveryDays: 3, revisions: 2, features: 'Core deliverable\nSource files\n2 revisions' },
+      { name: 'Standard', title: 'Growth', price: 100, deliveryDays: 5, revisions: 4, features: 'Everything in Basic\nPriority support\n4 revisions' },
+      { name: 'Premium', title: 'Complete', price: 200, deliveryDays: 7, revisions: 99, features: 'Everything in Standard\nUnlimited revisions\n30 days support' },
+    ],
+  };
+  let step = 1;
+  const steps = ['Overview', 'Packages', 'Requirements', 'Review & publish'];
+  dashShell('mygigs', editId ? 'Edit gig' : 'Publish a gig',
+    'A clear title, three honest packages and good requirements win more orders.', '<div id="wizard"></div>');
+
+  function collect() {
+    const q = s => document.querySelector(s);
+    if (step === 1) {
+      draft.title = q('#wTitle').value.trim(); draft.category = q('#wCat').value;
+      draft.description = q('#wDesc').value.trim(); draft.tags = q('#wTags').value.trim();
+    } else if (step === 2) {
+      draft.packages = draft.packages.map((p, i) => ({
+        name: p.name, title: q(`#pkgTitle${i}`).value.trim(),
+        price: Number(q(`#pkgPrice${i}`).value), deliveryDays: Number(q(`#pkgDays${i}`).value),
+        revisions: Number(q(`#pkgRev${i}`).value), features: q(`#pkgFeat${i}`).value,
+      }));
+    } else if (step === 3) {
+      draft.requirements = q('#wReq').value.trim();
+    }
+  }
+  function validateStep() {
+    if (step === 1) {
+      if (draft.title.length < 12) return 'Title must be at least 12 characters — start with “I will…”.';
+      if (draft.description.length < 60) return 'Description must be at least 60 characters.';
+    }
+    if (step === 2) {
+      for (const p of draft.packages) {
+        if (!(p.price >= 5)) return `${p.name} package price must be at least $5.`;
+        if (!(p.deliveryDays >= 1)) return `${p.name} package needs delivery days.`;
+      }
+      if (!(draft.packages[0].price <= draft.packages[1].price && draft.packages[1].price <= draft.packages[2].price))
+        return 'Package prices should increase from Basic to Premium.';
+    }
+    return '';
+  }
+  function render() {
+    const previewGig = { title: draft.title || 'I will build something great', category: draft.category, hue: gig ? gig.hue : 160 };
+    let body = '';
+    if (step === 1) body = `
+      <label>Gig title</label><input id="wTitle" maxlength="140" placeholder="I will build a modern responsive React website" value="${esc(draft.title)}">
+      <p class="hint">Start with “I will…” and say exactly what the buyer gets.</p>
+      <div class="formRow"><div><label>Category</label><select id="wCat">
+        ${CATEGORIES.map(c => `<option ${c === draft.category ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div><label>Tags (comma separated)</label><input id="wTags" placeholder="React, Landing Page, UI" value="${esc(draft.tags)}"></div></div>
+      <label>Description</label><textarea id="wDesc" rows="7" placeholder="What is included, your process, what makes this gig worth ordering…">${esc(draft.description)}</textarea>
+      <label>Gig cover preview</label><div style="border-radius:16px;overflow:hidden;max-width:520px">${coverSVG(previewGig)}</div>
+      <p class="hint">WorkNest generates your cover artwork from your title and category.</p>`;
+    else if (step === 2) body = draft.packages.map((p, i) => `
+      <div class="pkgEditor"><h4>${esc(p.name)} package</h4>
+        <div class="formRow"><div><label>Package name</label><input id="pkgTitle${i}" value="${esc(p.title)}" placeholder="Starter"></div>
+        <div><label>Price (USD)</label><input type="number" id="pkgPrice${i}" min="5" value="${p.price}"></div></div>
+        <div class="formRow"><div><label>Delivery days</label><input type="number" id="pkgDays${i}" min="1" max="90" value="${p.deliveryDays}"></div>
+        <div><label>Revisions (99 = unlimited)</label><input type="number" id="pkgRev${i}" min="0" max="99" value="${p.revisions}"></div></div>
+        <label>What is included (one feature per line)</label>
+        <textarea id="pkgFeat${i}" rows="4">${esc(p.features)}</textarea></div>`).join('');
+    else if (step === 3) body = `
+      <label>Requirements — what do you need from the buyer before starting?</label>
+      <textarea id="wReq" rows="6" placeholder="Goals, reference links, brand assets, deadline…">${esc(draft.requirements)}</textarea>
+      <p class="hint">Clear requirements mean fewer revision rounds and faster delivery.</p>`;
+    else body = `
+      <div style="border-radius:16px;overflow:hidden;max-width:520px;margin-bottom:18px">${coverSVG(previewGig)}</div>
+      <h3 style="font-size:22px">${esc(draft.title)}</h3>
+      <div class="meta"><span>${esc(draft.category)}</span><span>Tags: ${esc(draft.tags || '—')}</span></div>
+      <p style="line-height:1.7;color:#3d4f45;white-space:pre-line">${esc(draft.description)}</p>
+      <div style="overflow-x:auto"><table class="compareTable">
+        <tr><th></th>${draft.packages.map(p => `<th>${esc(p.name)}<br><small>${esc(p.title)}</small></th>`).join('')}</tr>
+        <tr><td><b>Price</b></td>${draft.packages.map(p => `<td><b>${money(p.price)}</b></td>`).join('')}</tr>
+        <tr><td><b>Delivery</b></td>${draft.packages.map(p => `<td>${p.deliveryDays} days</td>`).join('')}</tr>
+        <tr><td><b>Revisions</b></td>${draft.packages.map(p => `<td>${p.revisions >= 99 ? 'Unlimited' : p.revisions}</td>`).join('')}</tr>
+        <tr><td><b>Includes</b></td>${draft.packages.map(p => `<td style="text-align:left">${String(p.features).split('\n').filter(Boolean).map(f => '✓ ' + esc(f.trim())).join('<br>')}</td>`).join('')}</tr>
+      </table></div>
+      <p class="hint" style="margin-top:14px"><b>Requirements:</b> ${esc(draft.requirements)}</p>`;
+    $('#wizard').innerHTML = `
+      <div class="stepsBar">${steps.map((s, i) => `<div class="${i + 1 <= step ? 'on' : ''}"><i></i>${i + 1}. ${s}</div>`).join('')}</div>
+      <div class="panel" style="margin-top:0">${body}<div id="wizardError"></div>
+        <div class="actions" style="margin-top:24px">
+          ${step > 1 ? '<button class="btn ghost" id="wBack">← Back</button>' : ''}
+          ${step < 4 ? '<button class="btn" id="wNext">Continue →</button>'
+            : `<button class="btn accent" id="wPublish">${editId ? 'Save changes' : 'Publish gig'}</button>`}
+        </div></div>`;
+    const back = $('#wBack'), next = $('#wNext'), pub = $('#wPublish');
+    if (back) back.onclick = () => { collect(); step--; render(); };
+    if (next) next.onclick = () => {
+      collect();
+      const problem = validateStep();
+      if (problem) { $('#wizardError').innerHTML = `<div class="errorBox">${esc(problem)}</div>`; return; }
+      step++; render();
+    };
+    if (pub) pub.onclick = async () => {
+      pub.disabled = true;
+      const payload = { title: draft.title, category: draft.category, description: draft.description,
+        tags: draft.tags.split(',').map(t => t.trim()).filter(Boolean), requirements: draft.requirements,
+        packages: draft.packages.map(p => ({ ...p, features: String(p.features).split('\n').map(f => f.trim()).filter(Boolean) })) };
+      try {
+        const d = editId
+          ? await api('/api/gigs/' + editId, { method: 'PATCH', body: payload })
+          : await api('/api/gigs', { method: 'POST', body: payload });
+        toast(editId ? 'Gig updated.' : 'Gig published — it is live now!');
+        location.hash = '#/gig/' + d.gig.id;
+      } catch (err) {
+        $('#wizardError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`;
+        pub.disabled = false;
+      }
+    };
+  }
+  render();
+}
+
+/* ---------- admin ---------- */
+async function viewAdmin(tab = 'overview') {
+  if (!requireAuth()) return;
+  if (user.role !== 'admin') { toast('Admin dashboard is for admin accounts only.'); location.hash = '#/dashboard'; return; }
+  const { stats } = await api('/api/admin/stats');
+  dashShell('admin', 'Admin dashboard', `Platform overview · database mode: ${stats.dbMode}`, `
+    <div class="tabs">${[['overview', 'Overview'], ['users', 'Users'], ['gigs', 'Gig moderation'], ['proposals', 'Proposals'], ['contracts', 'Contracts']]
+      .map(([k, l]) => `<button data-admin-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
+    <div id="adminContent"><div class="loading">Loading…</div></div>`);
+  document.querySelectorAll('[data-admin-tab]').forEach(b => b.onclick = () => viewAdmin(b.dataset.adminTab));
+  const box = $('#adminContent');
+  if (tab === 'overview') {
+    box.innerHTML = `<div class="statGrid">
+      <div class="statCard"><span>Buyers</span><b>${stats.buyers}</b></div>
+      <div class="statCard"><span>Sellers</span><b>${stats.sellers}</b></div>
+      <div class="statCard"><span>Suspended</span><b>${stats.suspended}</b></div>
+      <div class="statCard"><span>Gigs</span><b>${stats.gigs}</b><small>${stats.approvedGigs} approved / live</small></div>
+      <div class="statCard"><span>Proposals</span><b>${stats.proposals}</b></div>
+      <div class="statCard"><span>Contracts</span><b>${stats.contracts}</b><small>${stats.activeContracts} active · ${stats.completedContracts} completed</small></div>
+      <div class="statCard"><span>Revenue volume</span><b>${money(stats.revenueVolume)}</b><small>released milestone value</small></div>
+      <div class="statCard"><span>Reviews</span><b>${stats.reviews}</b></div>
+      <div class="statCard"><span>Database</span><b style="font-size:21px">${esc(stats.dbMode)}</b><small>${stats.dbMode === 'postgres' ? 'permanent storage' : 'demo memory — set DATABASE_URL for permanence'}</small></div>
+    </div>`;
+  } else if (tab === 'users') {
+    const { users } = await api('/api/admin/users');
+    box.innerHTML = `<div class="tableWrap"><table class="data">
+      <tr><th>User</th><th>Role</th><th>Location</th><th>Gigs</th><th>Rating</th><th>Status</th><th>Joined</th><th>Action</th></tr>
+      ${users.map(u => `<tr><td><b>${esc(u.name)}</b><br><small>${esc(u.email)}</small></td>
+        <td style="text-transform:capitalize">${esc(u.role)}</td><td>${esc(u.location || '—')}</td>
+        <td>${u.activeGigs}</td><td>${u.rating ? u.rating.toFixed(1) + ' ★' : '—'}</td>
+        <td>${statusPill(u.status)}</td><td>${fmtDate(u.createdAt)}</td>
+        <td>${u.role === 'admin' ? '<small>—</small>' : u.status === 'active'
+          ? `<button class="btn small danger" data-user-status="${u.id}" data-status="suspended">Suspend</button>`
+          : `<button class="btn small" data-user-status="${u.id}" data-status="active">Activate</button>`}</td></tr>`).join('')}
+      </table></div>`;
+    document.querySelectorAll('[data-user-status]').forEach(b => b.onclick = async () => {
+      try { await api('/api/admin/users/' + b.dataset.userStatus, { method: 'PATCH', body: { status: b.dataset.status } });
+        toast('User ' + b.dataset.status + '.'); viewAdmin('users'); }
+      catch (err) { toast(err.message); }
+    });
+  } else if (tab === 'gigs') {
+    const { gigs } = await api('/api/admin/gigs');
+    box.innerHTML = `<div class="tableWrap"><table class="data">
+      <tr><th>Gig</th><th>Seller</th><th>Category</th><th>From</th><th>Orders</th><th>Status</th><th>Moderate</th></tr>
+      ${gigs.map(g => `<tr><td><b><a href="#/gig/${g.id}">${esc(g.title)}</a></b></td>
+        <td>${esc(g.seller ? g.seller.name : '')}</td><td>${esc(g.category)}</td><td>${money(g.price)}</td>
+        <td>${g.orders || 0}</td><td>${statusPill(g.status)}</td>
+        <td><div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${g.status !== 'approved' ? `<button class="btn small" data-gig-status="${g.id}" data-status="approved">Approve</button>` : ''}
+          ${g.status === 'approved' ? `<button class="btn small ghost" data-gig-status="${g.id}" data-status="pending">Hold</button>` : ''}
+          ${g.status !== 'removed' ? `<button class="btn small danger" data-gig-status="${g.id}" data-status="removed">Remove</button>` : ''}
+        </div></td></tr>`).join('')}
+      </table></div>`;
+    document.querySelectorAll('[data-gig-status]').forEach(b => b.onclick = async () => {
+      try { await api('/api/admin/gigs/' + b.dataset.gigStatus, { method: 'PATCH', body: { status: b.dataset.status } });
+        toast('Gig is now ' + b.dataset.status + '.'); viewAdmin('gigs'); }
+      catch (err) { toast(err.message); }
+    });
+  } else if (tab === 'proposals') {
+    const { proposals } = await api('/api/admin/proposals');
+    box.innerHTML = proposals.length ? `<div class="tableWrap"><table class="data">
+      <tr><th>Gig</th><th>Buyer</th><th>Seller</th><th>Package</th><th>Budget</th><th>Status</th><th>Date</th></tr>
+      ${proposals.map(p => `<tr><td><b>${esc(p.gigTitle)}</b></td><td>${esc(p.buyerName || '')}</td>
+        <td>${esc(p.sellerName || '')}</td><td>${esc(p.packageName)}</td><td>${money(p.budget)}</td>
+        <td>${statusPill(p.status)}</td><td>${fmtDate(p.createdAt)}</td></tr>`).join('')}</table></div>`
+      : emptyState('No proposals yet', 'Buyer order requests will appear here.');
+  } else if (tab === 'contracts') {
+    const { contracts } = await api('/api/admin/contracts');
+    box.innerHTML = contracts.length ? `<div class="tableWrap"><table class="data">
+      <tr><th>Contract</th><th>Buyer</th><th>Seller</th><th>Amount</th><th>Released</th><th>Progress</th><th>Status</th></tr>
+      ${contracts.map(c => `<tr><td><b>${esc(c.gigTitle)}</b></td><td>${esc(c.buyer ? c.buyer.name : '')}</td>
+        <td>${esc(c.seller ? c.seller.name : '')}</td><td>${money(c.amount)}</td><td>${money(c.releasedAmount)}</td>
+        <td>${c.progress}%</td><td>${statusPill(c.status)}</td></tr>`).join('')}</table></div>`
+      : emptyState('No contracts yet', 'Accepted proposals become contracts here.');
+  }
+}
+
+/* ---------- router ---------- */
+async function router() {
+  const hash = location.hash || '#/';
+  const [pathPart, queryPart] = hash.slice(1).split('?');
+  const params = new URLSearchParams(queryPart || '');
+  const seg = pathPart.split('/').filter(Boolean);
+  window.scrollTo({ top: 0 });
+  try {
+    if (seg.length === 0) return await viewHome();
+    if (seg[0] === 'gigs') return await viewGigs(params);
+    if (seg[0] === 'gig') return await viewGig(seg[1]);
+    if (seg[0] === 'sellers') return await viewSellers(params);
+    if (seg[0] === 'seller') return await viewSeller(seg[1]);
+    if (seg[0] === 'how') return viewHow();
+    if (seg[0] === 'login') return viewLogin();
+    if (seg[0] === 'register') return viewRegister();
+    if (seg[0] === 'dashboard') return await viewDashboard();
+    if (seg[0] === 'orders') return await viewOrders();
+    if (seg[0] === 'my-gigs') return await viewMyGigs();
+    if (seg[0] === 'earnings') return await viewEarnings();
+    if (seg[0] === 'saved') return await viewSaved();
+    if (seg[0] === 'notifications') return await viewNotifications();
+    if (seg[0] === 'profile') return await viewProfile();
+    if (seg[0] === 'contract') return await viewContract(seg[1]);
+    if (seg[0] === 'create-gig') return await viewGigEditor(null);
+    if (seg[0] === 'edit-gig') return await viewGigEditor(seg[1]);
+    if (seg[0] === 'admin') return await viewAdmin();
+    app.innerHTML = errorState('That page does not exist.');
+  } catch (err) {
+    if (/sign in/i.test(err.message) && user) { setSession('', null); }
+    app.innerHTML = errorState(err.message);
+  }
+}
+window.addEventListener('hashchange', router);
+(async () => {
+  if (token) {
+    try { const d = await api('/api/auth/me'); user = d.user; localStorage.setItem('wn_user', JSON.stringify(user)); }
+    catch { setSession('', null); }
+  }
+  await loadSaved();
+  renderAuth();
+  router();
+})();

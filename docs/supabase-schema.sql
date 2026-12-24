@@ -1,0 +1,73 @@
+-- WorkNest — Supabase / PostgreSQL schema
+-- The API creates these tables automatically on boot when DATABASE_URL is set
+-- and seeds demo sellers/gigs/reviews if the users table is empty.
+-- You can also run this file manually in the Supabase SQL editor.
+--
+-- Each marketplace collection is stored as JSONB documents with a primary key,
+-- which keeps the schema stable while the product evolves. Indexes below speed
+-- up the common lookups if you later migrate to fully normalised columns.
+
+create table if not exists worknest_users (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_gigs (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_proposals (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_contracts (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_milestones (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_messages (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_reviews (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_notifications (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+create table if not exists worknest_favorites (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
+
+-- Helpful expression indexes (optional)
+create index if not exists idx_worknest_users_email on worknest_users ((data->>'email'));
+create index if not exists idx_worknest_users_role on worknest_users ((data->>'role'));
+create index if not exists idx_worknest_gigs_owner on worknest_gigs ((data->>'ownerId'));
+create index if not exists idx_worknest_gigs_status on worknest_gigs ((data->>'status'));
+create index if not exists idx_worknest_contracts_buyer on worknest_contracts ((data->>'buyerId'));
+create index if not exists idx_worknest_contracts_seller on worknest_contracts ((data->>'sellerId'));
+create index if not exists idx_worknest_milestones_contract on worknest_milestones ((data->>'contractId'));
+
+-- Setup steps for permanent storage:
+-- 1. Create a free project at https://supabase.com
+-- 2. Project Settings -> Database -> Connection string (URI, "Transaction" pooler)
+-- 3. In Vercel project settings -> Environment Variables, add:
+--      DATABASE_URL = <that connection string>
+--      JWT_SECRET   = <a long random string>
+--      ADMIN_EMAIL / ADMIN_PASSWORD = your admin login (optional but recommended)
+-- 4. Redeploy. GET /api/health should report "dbMode": "postgres".
+-- Never commit the connection string or passwords to Git.

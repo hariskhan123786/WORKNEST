@@ -1,0 +1,659 @@
+'use strict';
+/* WorkNest — freelancing marketplace API.
+   Roles: buyer (client), seller (freelancer/creator), admin.
+   Data: PostgreSQL (Supabase) when DATABASE_URL is set — tables auto-created
+   and seeded on boot. Without it, in-memory seeded store (demo mode). */
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, '..', 'public')));
+const id = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
+const COLLECTIONS = ['users', 'gigs', 'proposals', 'contracts', 'milestones', 'messages', 'reviews', 'notifications', 'favorites'];
+let db = Object.fromEntries(COLLECTIONS.map(c => [c, []]));
+let dbMode = 'memory';
+let pool = null;
+
+function hashPassword(p) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(p, salt, 64).toString('hex');
+}
+function verifyPassword(p, stored) {
+  try {
+    const [salt, hex] = String(stored).split(':');
+    const a = Buffer.from(hex, 'hex');
+    const b = crypto.scryptSync(p, salt, 64);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch { return false; }
+}
+const SECRET = process.env.JWT_SECRET || 'worknest-dev-secret-set-JWT_SECRET-in-production';
+function signToken(u) {
+  const body = Buffer.from(JSON.stringify({ id: u.id, role: u.role, exp: Date.now() + 7 * 864e5 })).toString('base64url');
+  return body + '.' + crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
+}
+function readToken(t) {
+  try {
+    const [body, sig] = String(t).split('.');
+    const expect = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString());
+    return payload.exp > Date.now() ? payload : null;
+  } catch { return null; }
+}
+
+function seed() {
+  const mkUser = (name, email, role, extra = {}) => {
+    const u = Object.assign({
+      id: id(), name, email, role, status: 'active', headline: '', bio: '', skills: [],
+      languages: ['English', 'Urdu'], location: '', responseTime: 'within a day',
+      sellerLevel: role === 'seller' ? 'New Seller' : '', portfolio: [],
+      avatarHue: Math.floor(Math.random() * 360),
+      password: hashPassword(crypto.randomBytes(24).toString('hex')),
+      createdAt: new Date(Date.now() - Math.floor(Math.random() * 400 + 60) * 864e5).toISOString(),
+    }, extra);
+    db.users.push(u); return u;
+  };
+  const sellers = [
+    mkUser('Ayesha Khan', 'ayesha@worknest.local', 'seller', { headline: 'Frontend Developer & UI Designer', location: 'Lahore, Pakistan', responseTime: 'within an hour', sellerLevel: 'Top Rated', skills: ['React', 'Next.js', 'Tailwind CSS', 'UI Design', 'Figma'], bio: 'I build fast, clean product interfaces for startups. Five years shipping React apps, design systems and landing pages that convert. Every project includes responsive layouts, accessibility checks and a handover call.', portfolio: [{ title: 'SaaS Analytics Dashboard', category: 'Development' }, { title: 'Fintech Mobile App UI', category: 'Design' }, { title: 'E-commerce Storefront', category: 'Development' }] }),
+    mkUser('Bilal Ahmed', 'bilal@worknest.local', 'seller', { headline: 'Backend Engineer — Node.js & PostgreSQL', location: 'Karachi, Pakistan', responseTime: 'within a few hours', sellerLevel: 'Level 2', skills: ['Node.js', 'Express', 'PostgreSQL', 'REST APIs', 'Supabase'], bio: 'Backend engineer building secure APIs, auth systems and dashboards. Clean architecture, automated tests and documentation included with every delivery.', portfolio: [{ title: 'Multi-tenant API Platform', category: 'Development' }, { title: 'Booking System Backend', category: 'Development' }] }),
+    mkUser('Sara Malik', 'sara@worknest.local', 'seller', { headline: 'Brand Identity Designer', location: 'Islamabad, Pakistan', responseTime: 'within an hour', sellerLevel: 'Top Rated', skills: ['Logo Design', 'Branding', 'Illustration', 'Print Design'], bio: 'Brand identities for startups and creators — memorable logos, colour systems and guidelines you can actually use across print and digital.', portfolio: [{ title: 'Coffee Brand Identity', category: 'Design' }, { title: 'Tech Startup Logo Suite', category: 'Design' }, { title: 'Restaurant Menu Design', category: 'Design' }] }),
+    mkUser('Omar Farooq', 'omar@worknest.local', 'seller', { headline: 'Full Stack Developer — Flutter & Web', location: 'Quetta, Pakistan', responseTime: 'within a day', sellerLevel: 'Level 1', skills: ['Flutter', 'React', 'Firebase', 'Node.js'], bio: 'Full stack developer for web and mobile. From MVP to launch: apps, admin panels, deployment and store submission support.', portfolio: [{ title: 'Delivery Tracking App', category: 'Development' }, { title: 'Clinic Booking Website', category: 'Development' }] }),
+    mkUser('Zainab Tariq', 'zainab@worknest.local', 'seller', { headline: 'SEO Content Writer & Copywriter', location: 'Faisalabad, Pakistan', responseTime: 'within a few hours', sellerLevel: 'Level 2', skills: ['SEO Writing', 'Blog Writing', 'Copywriting', 'Email Copy'], bio: 'SEO articles and website copy that rank and read like a human wrote them. Research-backed, keyword-targeted and delivered on time.', portfolio: [{ title: 'SaaS Blog Series', category: 'Writing' }, { title: 'Product Landing Copy', category: 'Writing' }] }),
+    mkUser('Hassan Raza', 'hassan@worknest.local', 'seller', { headline: 'Video Editor & Motion Designer', location: 'Rawalpindi, Pakistan', responseTime: 'within an hour', sellerLevel: 'Level 1', skills: ['Video Editing', 'Motion Graphics', 'Shorts & Reels', 'Captions'], bio: 'Scroll-stopping short-form edits and motion graphics for creators and brands. Fast turnaround, captions and hooks included.', portfolio: [{ title: 'Creator Shorts Package', category: 'Video & Animation' }, { title: 'Product Promo Animation', category: 'Video & Animation' }] }),
+  ];
+  mkUser('Demo Buyer', 'buyer@worknest.local', 'buyer', { headline: 'Startup Founder', location: 'Dubai, UAE', languages: ['English'], bio: 'Hiring talented freelancers for product work.' });
+  const pkgs = (b, s, p, feat) => ([
+    { name: 'Basic', title: 'Starter', price: b, deliveryDays: 3, revisions: 2, features: feat[0] },
+    { name: 'Standard', title: 'Growth', price: s, deliveryDays: 5, revisions: 4, features: feat[1] },
+    { name: 'Premium', title: 'Complete', price: p, deliveryDays: 7, revisions: 99, features: feat[2] },
+  ]);
+  const F = [['Core deliverable', 'Source files', '2 revisions'], ['Everything in Basic', 'Priority support', '4 revisions', 'Handover call'], ['Everything in Standard', 'Unlimited revisions', '30 days support', 'Full documentation']];
+  const gigSeed = [
+    ['I will build a modern responsive React website for your business', 'Development', 180, 320, 550, sellers[0], ['React', 'Tailwind', 'Landing Page'], 'A fast, responsive React website with clean UI, smooth animations and deployment included. Perfect for startups, portfolios and product launches.\n\nYou get a mobile-first layout, SEO basics, contact forms and performance optimisation. I design in Figma first, then build with clean, maintainable code you own.'],
+    ['I will design a stunning UI/UX for your web or mobile app', 'Design', 150, 280, 480, sellers[0], ['Figma', 'UI Design', 'UX'], 'Complete Figma design for your app: user research, wireframes, polished screens, an interactive prototype and a reusable design system your developers will love.\n\nIncludes design tokens, components and developer handoff notes.'],
+    ['I will build a secure REST API with Node.js and PostgreSQL', 'Development', 220, 380, 650, sellers[1], ['Node.js', 'API', 'PostgreSQL'], 'Production-ready Express API with authentication, input validation, a PostgreSQL schema, rate limiting and full API documentation.\n\nBuilt for scale: clean architecture, environment-based config and deployment guidance for Vercel, Railway or your VPS.'],
+    ['I will design a memorable logo and complete brand identity', 'Design', 90, 180, 320, sellers[2], ['Logo', 'Branding', 'Identity'], 'A memorable logo suite with colour palette, typography and brand guidelines. Vector source files for print and digital included.\n\nWe start with concepts, refine together, and finish with a guidelines document so your brand stays consistent everywhere.'],
+    ['I will build your e-commerce store with cart and checkout', 'Development', 320, 540, 890, sellers[3], ['E-commerce', 'Next.js', 'Payments'], 'Complete online store: product catalogue, cart, checkout flow, order management and an admin panel to run your business.\n\nMobile-friendly storefront, search and filters, and cash-on-delivery or card payment setup guidance.'],
+    ['I will develop a Flutter mobile app for Android and iOS', 'Development', 450, 750, 1200, sellers[3], ['Flutter', 'Mobile App', 'Firebase'], 'Cross-platform Flutter app with clean architecture, Firebase backend, push notifications and store-ready builds.\n\nOne codebase for Android and iOS, with authentication, real-time data and an admin view.'],
+    ['I will write SEO blog articles that rank on Google', 'Writing', 60, 120, 220, sellers[4], ['SEO', 'Blog Writing'], 'Research-backed, human-written SEO articles with keyword targeting, internal linking suggestions and meta descriptions included.\n\nEvery article is original, structured with clear headings and written for your reader first.'],
+    ['I will write high-converting website and landing page copy', 'Writing', 110, 200, 360, sellers[4], ['Copywriting', 'Landing Page'], 'Clear, persuasive copy for your homepage and landing pages — written around your customer, not buzzwords.\n\nIncludes headline options, benefit-led sections and strong calls to action.'],
+    ['I will edit viral short-form videos for TikTok and Reels', 'Video & Animation', 70, 140, 260, sellers[5], ['Shorts', 'Reels', 'Captions'], 'Fast-paced short-form edits with captions, zooms, sound effects and hooks designed to hold attention to the last second.\n\nSend your raw clips; get back ready-to-post vertical videos in 1080x1920.'],
+    ['I will create a motion graphics promo video for your product', 'Video & Animation', 160, 300, 520, sellers[5], ['Motion Graphics', 'Promo'], 'A polished animated promo that explains your product in 30–60 seconds, with brand colours, icons and voiceover-ready timing.\n\nPerfect for landing pages, app stores and social ads.'],
+    ['I will design and optimise your PostgreSQL database', 'Data', 140, 240, 420, sellers[1], ['SQL', 'Database Design'], 'Schema design, indexing strategy and query optimisation for PostgreSQL or MySQL, with a written performance report.\n\nI find your slow queries, fix the schema and prove the improvement with benchmarks.'],
+    ['I will build a 30-day social media marketing plan for your brand', 'Marketing', 130, 250, 450, sellers[4], ['Social Media', 'Marketing Plan'], 'A complete 30-day content and growth plan: content pillars, a posting calendar, captions and hashtag strategy tailored to your audience.\n\nDelivered as an organised document your team can execute immediately.'],
+  ];
+  gigSeed.forEach(([title, category, b, s, p, owner, tags, description], i) => {
+    db.gigs.push({ id: id(), title, category, description, tags, ownerId: owner.id,
+      packages: pkgs(b, s, p, F), price: b, status: 'approved',
+      requirements: 'Please share your goals, any reference links, brand assets (logo/colours) and your deadline.',
+      hue: (i * 47 + 150) % 360, orders: 12 + i * 7, views: 400 + i * 230,
+      createdAt: new Date(Date.now() - (i * 9 + 5) * 864e5).toISOString() });
+  });
+  const reviewSeed = [
+    [sellers[0], 5, 'Delivered ahead of schedule and the UI quality is excellent. Communication was clear throughout.'],
+    [sellers[0], 5, 'Our landing page conversion jumped after the redesign. Highly recommended.'],
+    [sellers[1], 5, 'Solid API architecture and great documentation. Will hire again for phase two.'],
+    [sellers[2], 5, 'The logo suite was exactly on brief. Beautiful guidelines document too.'],
+    [sellers[3], 4, 'Good app build — minor delays, but quality and support made up for it.'],
+    [sellers[4], 5, 'Articles ranked within weeks and read naturally. A rare combination.'],
+    [sellers[5], 5, 'Edits are fast, captions perfect, and views doubled on our channel.'],
+  ];
+  reviewSeed.forEach(([seller, rating, comment], i) => {
+    db.reviews.push({ id: id(), contractId: 'seed-' + i,
+      gigId: (db.gigs.find(g => g.ownerId === seller.id) || {}).id || '',
+      buyerId: 'seed-buyer', buyerName: ['Ahmed S.', 'Maria L.', 'TechNest', 'Cafe Aroma', 'ShopHub', 'CloudDesk', 'FitLife'][i],
+      sellerId: seller.id, rating, comment,
+      createdAt: new Date(Date.now() - (i * 6 + 3) * 864e5).toISOString() });
+  });
+}
+
+async function persist(collection, record) {
+  if (!pool) return;
+  await pool.query(`INSERT INTO worknest_${collection} (id, data) VALUES ($1, $2::jsonb)
+    ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`, [record.id, JSON.stringify(record)]);
+}
+async function removeRecord(collection, recordId) {
+  if (!pool) return;
+  await pool.query(`DELETE FROM worknest_${collection} WHERE id = $1`, [recordId]);
+}
+async function loadFromPg() {
+  for (const c of COLLECTIONS) {
+    const { rows } = await pool.query(`SELECT data FROM worknest_${c} ORDER BY created_at ASC`);
+    db[c] = rows.map(r => r.data);
+  }
+}
+let initPromise = null;
+function init() {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    if (process.env.DATABASE_URL) {
+      try {
+        const { Pool } = require('pg');
+        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 });
+        for (const c of COLLECTIONS) {
+          await pool.query(`CREATE TABLE IF NOT EXISTS worknest_${c} (
+            id TEXT PRIMARY KEY, data JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT now())`);
+        }
+        await loadFromPg();
+        dbMode = 'postgres';
+        if (!db.users.length) {
+          seed();
+          for (const c of COLLECTIONS) for (const r of db[c]) await persist(c, r);
+        }
+      } catch (e) {
+        console.error('Postgres init failed, falling back to memory:', e.message);
+        pool = null; dbMode = 'memory-fallback';
+        if (!db.users.length) seed();
+      }
+    } else if (!db.users.length) seed();
+    if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+      const email = process.env.ADMIN_EMAIL.toLowerCase();
+      let admin = db.users.find(u => u.email === email);
+      if (!admin) {
+        admin = { id: id(), name: 'Platform Admin', email, role: 'admin', status: 'active', headline: '', bio: '', skills: [], languages: ['English'], location: '', responseTime: '', sellerLevel: '', portfolio: [], avatarHue: 210, password: hashPassword(process.env.ADMIN_PASSWORD), createdAt: now() };
+        db.users.push(admin);
+      } else { admin.role = 'admin'; admin.password = hashPassword(process.env.ADMIN_PASSWORD); }
+      await persist('users', admin);
+    }
+  })();
+  return initPromise;
+}
+app.use(async (req, res, next) => {
+  try {
+    await init();
+    if (pool && req.path.startsWith('/api/')) await loadFromPg();
+    next();
+  } catch (e) { next(e); }
+});
+
+const err = (res, status, message) => res.status(status).json({ error: message });
+const clean = (v, max = 2000) => String(v == null ? '' : v).trim().slice(0, max);
+const num = (v, min, max) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null; };
+const byId = (c, rid) => db[c].find(r => r.id === rid);
+function publicUser(u) {
+  if (!u) return null;
+  const { password, ...rest } = u;
+  const reviews = db.reviews.filter(r => r.sellerId === u.id);
+  rest.rating = reviews.length ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10 : 0;
+  rest.reviewCount = reviews.length;
+  rest.completedJobs = db.contracts.filter(c => c.sellerId === u.id && c.status === 'completed').length;
+  rest.activeGigs = db.gigs.filter(g => g.ownerId === u.id && g.status === 'approved').length;
+  return rest;
+}
+function gigView(g) {
+  const seller = byId('users', g.ownerId);
+  const reviews = db.reviews.filter(r => r.gigId === g.id);
+  const sellerView = seller ? publicUser(seller) : null;
+  return { ...g, seller: sellerView,
+    rating: reviews.length ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10 : (sellerView ? sellerView.rating : 0),
+    reviewCount: reviews.length };
+}
+async function notify(userId, text, link = '') {
+  const n = { id: id(), userId, text, link, read: false, createdAt: now() };
+  db.notifications.push(n); await persist('notifications', n);
+}
+function auth(req, res, next) {
+  const payload = readToken((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+  if (!payload) return err(res, 401, 'Please sign in to continue.');
+  const user = byId('users', payload.id);
+  if (!user) return err(res, 401, 'Account no longer exists.');
+  if (user.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
+  req.user = user; next();
+}
+const requireRole = (...roles) => (req, res, next) =>
+  roles.includes(req.user.role) ? next() : err(res, 403, `This action is for ${roles.join(' / ')} accounts only.`);
+const wrap = fn => (req, res) => Promise.resolve(fn(req, res)).catch(e => { console.error(e); err(res, 500, 'Something went wrong. Please try again.'); });
+
+/* ---------------- health / discovery ---------------- */
+app.get('/api/health', (req, res) => res.json({
+  ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres',
+  counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length },
+  time: now(),
+}));
+app.get('/api/categories', (req, res) => res.json(CATEGORIES.map(name => ({
+  name, gigs: db.gigs.filter(g => g.category === name && g.status === 'approved').length,
+}))));
+app.get('/api/gigs', (req, res) => {
+  const q = clean(req.query.q, 120).toLowerCase();
+  const category = clean(req.query.category, 60);
+  const sellerId = clean(req.query.sellerId, 80);
+  const min = num(req.query.min, 0, 1e6), max = num(req.query.max, 0, 1e6);
+  const sort = clean(req.query.sort, 30) || 'recommended';
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(24, Math.max(1, parseInt(req.query.limit) || 9));
+  let list = db.gigs.filter(g => g.status === 'approved');
+  if (category && category !== 'All') list = list.filter(g => g.category === category);
+  if (sellerId) list = list.filter(g => g.ownerId === sellerId);
+  if (min != null) list = list.filter(g => g.price >= min);
+  if (max != null) list = list.filter(g => g.price <= max);
+  if (q) list = list.filter(g => (g.title + ' ' + g.description + ' ' + g.tags.join(' ') + ' ' + g.category).toLowerCase().includes(q));
+  const views = list.map(gigView);
+  if (sort === 'price-low') views.sort((a, b) => a.price - b.price);
+  else if (sort === 'price-high') views.sort((a, b) => b.price - a.price);
+  else if (sort === 'rating') views.sort((a, b) => b.rating - a.rating);
+  else if (sort === 'newest') views.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  else views.sort((a, b) => (b.orders + b.rating * 10) - (a.orders + a.rating * 10));
+  const total = views.length;
+  res.json({ gigs: views.slice((page - 1) * limit, page * limit), total, page, pages: Math.max(1, Math.ceil(total / limit)) });
+});
+app.get('/api/gigs/:id', wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g || g.status === 'removed') return err(res, 404, 'Gig not found.');
+  g.views = (g.views || 0) + 1; await persist('gigs', g);
+  res.json({ gig: gigView(g),
+    reviews: db.reviews.filter(r => r.sellerId === g.ownerId).slice(-10).reverse(),
+    related: db.gigs.filter(x => x.id !== g.id && x.category === g.category && x.status === 'approved').slice(0, 3).map(gigView) });
+}));
+app.get('/api/sellers', (req, res) => {
+  const q = clean(req.query.q, 120).toLowerCase();
+  let list = db.users.filter(u => u.role === 'seller' && u.status === 'active').map(publicUser);
+  if (q) list = list.filter(u => (u.name + ' ' + u.headline + ' ' + u.skills.join(' ')).toLowerCase().includes(q));
+  list.sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount);
+  res.json({ sellers: list });
+});
+app.get('/api/sellers/:id', (req, res) => {
+  const u = byId('users', req.params.id);
+  if (!u || u.role !== 'seller') return err(res, 404, 'Seller not found.');
+  res.json({ seller: publicUser(u),
+    gigs: db.gigs.filter(g => g.ownerId === u.id && g.status === 'approved').map(gigView),
+    reviews: db.reviews.filter(r => r.sellerId === u.id).slice().reverse() });
+});
+
+/* ---------------- auth & profile ---------------- */
+app.post('/api/auth/register', wrap(async (req, res) => {
+  const name = clean(req.body.name, 80), email = clean(req.body.email, 160).toLowerCase();
+  const password = String(req.body.password || ''), role = clean(req.body.role, 20);
+  if (name.length < 2) return err(res, 400, 'Please enter your full name.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 400, 'Please enter a valid email address.');
+  if (password.length < 8) return err(res, 400, 'Password must be at least 8 characters.');
+  if (!['buyer', 'seller'].includes(role)) return err(res, 400, 'Choose whether you are joining as a Buyer or a Seller.');
+  if (db.users.some(u => u.email === email)) return err(res, 409, 'An account with this email already exists. Please sign in.');
+  const u = { id: id(), name, email, role, status: 'active',
+    headline: clean(req.body.headline, 120), bio: clean(req.body.bio, 1200),
+    skills: Array.isArray(req.body.skills) ? req.body.skills.map(s => clean(s, 40)).filter(Boolean).slice(0, 15) : [],
+    languages: ['English'], location: clean(req.body.location, 80),
+    responseTime: 'within a day', sellerLevel: role === 'seller' ? 'New Seller' : '',
+    portfolio: [], avatarHue: Math.floor(Math.random() * 360),
+    password: hashPassword(password), createdAt: now() };
+  db.users.push(u); await persist('users', u);
+  res.status(201).json({ token: signToken(u), user: publicUser(u) });
+}));
+app.post('/api/auth/login', (req, res) => {
+  const email = clean(req.body.email, 160).toLowerCase();
+  const u = db.users.find(x => x.email === email);
+  if (!u || !verifyPassword(String(req.body.password || ''), u.password)) return err(res, 401, 'Incorrect email or password.');
+  if (u.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
+  res.json({ token: signToken(u), user: publicUser(u) });
+});
+app.get('/api/auth/me', auth, (req, res) => res.json({ user: publicUser(req.user) }));
+app.patch('/api/profile', auth, wrap(async (req, res) => {
+  const u = req.user;
+  if (req.body.name != null) { const n = clean(req.body.name, 80); if (n.length < 2) return err(res, 400, 'Name is too short.'); u.name = n; }
+  ['headline', 'bio', 'location', 'responseTime'].forEach(f => { if (req.body[f] != null) u[f] = clean(req.body[f], f === 'bio' ? 1500 : 140); });
+  if (Array.isArray(req.body.skills)) u.skills = req.body.skills.map(s => clean(s, 40)).filter(Boolean).slice(0, 15);
+  if (Array.isArray(req.body.languages)) u.languages = req.body.languages.map(s => clean(s, 40)).filter(Boolean).slice(0, 8);
+  if (Array.isArray(req.body.portfolio)) u.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development' })).filter(p => p.title);
+  await persist('users', u);
+  res.json({ user: publicUser(u) });
+}));
+
+/* ---------------- gigs CRUD (seller) ---------------- */
+function validateGig(body) {
+  const title = clean(body.title, 140), category = clean(body.category, 60);
+  const description = clean(body.description, 4000);
+  if (title.length < 12) return { error: 'Gig title must be at least 12 characters — describe what you will deliver.' };
+  if (!CATEGORIES.includes(category)) return { error: 'Please choose a valid category.' };
+  if (description.length < 60) return { error: 'Description must be at least 60 characters so buyers understand your offer.' };
+  const raw = Array.isArray(body.packages) ? body.packages : [];
+  if (raw.length !== 3) return { error: 'Please complete all three packages: Basic, Standard and Premium.' };
+  const names = ['Basic', 'Standard', 'Premium'];
+  const packages = [];
+  for (let i = 0; i < 3; i++) {
+    const p = raw[i] || {};
+    const price = num(p.price, 5, 100000), days = num(p.deliveryDays, 1, 90), rev = num(p.revisions, 0, 99);
+    if (price == null || days == null || rev == null) return { error: `${names[i]} package needs a price (min $5), delivery days and revisions.` };
+    packages.push({ name: names[i], title: clean(p.title, 60) || names[i], price, deliveryDays: Math.round(days), revisions: Math.round(rev),
+      features: (Array.isArray(p.features) ? p.features : []).map(f => clean(f, 90)).filter(Boolean).slice(0, 8) });
+  }
+  if (!(packages[0].price <= packages[1].price && packages[1].price <= packages[2].price))
+    return { error: 'Package prices should increase from Basic to Premium.' };
+  return { value: { title, category, description, packages, price: packages[0].price,
+    tags: (Array.isArray(body.tags) ? body.tags : []).map(t => clean(t, 30)).filter(Boolean).slice(0, 8),
+    requirements: clean(body.requirements, 1000) || 'Please share your goals, reference links and deadline.' } };
+}
+app.post('/api/gigs', auth, requireRole('seller'), wrap(async (req, res) => {
+  const { value, error } = validateGig(req.body || {});
+  if (error) return err(res, 400, error);
+  const g = { id: id(), ...value, ownerId: req.user.id, status: 'approved',
+    hue: Math.floor(Math.random() * 360), orders: 0, views: 0, createdAt: now() };
+  db.gigs.push(g); await persist('gigs', g);
+  res.status(201).json({ gig: gigView(g) });
+}));
+app.patch('/api/gigs/:id', auth, requireRole('seller'), wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g) return err(res, 404, 'Gig not found.');
+  if (g.ownerId !== req.user.id) return err(res, 403, 'You can only edit your own gigs.');
+  const { value, error } = validateGig(req.body || {});
+  if (error) return err(res, 400, error);
+  Object.assign(g, value); await persist('gigs', g);
+  res.json({ gig: gigView(g) });
+}));
+app.delete('/api/gigs/:id', auth, wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g) return err(res, 404, 'Gig not found.');
+  if (req.user.role !== 'admin' && g.ownerId !== req.user.id) return err(res, 403, 'You can only delete your own gigs.');
+  db.gigs = db.gigs.filter(x => x.id !== g.id); await removeRecord('gigs', g.id);
+  res.json({ ok: true });
+}));
+app.get('/api/my/gigs', auth, requireRole('seller'), (req, res) =>
+  res.json({ gigs: db.gigs.filter(g => g.ownerId === req.user.id).map(gigView) }));
+
+/* ---------------- favorites ---------------- */
+app.get('/api/favorites', auth, (req, res) => {
+  const ids = db.favorites.filter(f => f.userId === req.user.id).map(f => f.gigId);
+  res.json({ gigs: db.gigs.filter(g => ids.includes(g.id) && g.status === 'approved').map(gigView), ids });
+});
+app.post('/api/favorites/:gigId', auth, wrap(async (req, res) => {
+  const g = byId('gigs', req.params.gigId);
+  if (!g) return err(res, 404, 'Gig not found.');
+  const existing = db.favorites.find(f => f.userId === req.user.id && f.gigId === g.id);
+  if (existing) {
+    db.favorites = db.favorites.filter(f => f.id !== existing.id);
+    await removeRecord('favorites', existing.id);
+    return res.json({ saved: false });
+  }
+  const f = { id: id(), userId: req.user.id, gigId: g.id, createdAt: now() };
+  db.favorites.push(f); await persist('favorites', f);
+  res.json({ saved: true });
+}));
+
+/* ---------------- proposals & contracts ---------------- */
+app.post('/api/proposals', auth, requireRole('buyer'), wrap(async (req, res) => {
+  const g = byId('gigs', clean(req.body.gigId, 80));
+  if (!g || g.status !== 'approved') return err(res, 404, 'Gig not found or no longer available.');
+  const pkg = g.packages.find(p => p.name === clean(req.body.packageName, 20)) || g.packages[0];
+  const message = clean(req.body.message, 2000);
+  if (message.length < 20) return err(res, 400, 'Tell the seller about your project (at least 20 characters).');
+  const budget = num(req.body.budget, 5, 100000) ?? pkg.price;
+  const p = { id: id(), gigId: g.id, gigTitle: g.title, buyerId: req.user.id, sellerId: g.ownerId,
+    packageName: pkg.name, budget, deliveryDays: Math.round(num(req.body.deliveryDays, 1, 90) ?? pkg.deliveryDays),
+    message, status: 'pending', createdAt: now() };
+  db.proposals.push(p); await persist('proposals', p);
+  await notify(g.ownerId, `New order request from ${req.user.name}: "${g.title}" ($${budget})`, '#/dashboard');
+  res.status(201).json({ proposal: p });
+}));
+app.get('/api/proposals', auth, (req, res) => {
+  const mine = db.proposals.filter(p => p.buyerId === req.user.id || p.sellerId === req.user.id)
+    .slice().reverse()
+    .map(p => ({ ...p, buyer: publicUser(byId('users', p.buyerId)), seller: publicUser(byId('users', p.sellerId)) }));
+  res.json({ proposals: mine });
+});
+app.patch('/api/proposals/:id', auth, wrap(async (req, res) => {
+  const p = byId('proposals', req.params.id);
+  if (!p) return err(res, 404, 'Proposal not found.');
+  const action = clean(req.body.action, 20);
+  if (p.status !== 'pending') return err(res, 409, `This proposal is already ${p.status}.`);
+  if (action === 'accept') {
+    if (req.user.id !== p.sellerId) return err(res, 403, 'Only the seller can accept this proposal.');
+    p.status = 'accepted'; await persist('proposals', p);
+    const contract = { id: id(), proposalId: p.id, gigId: p.gigId, gigTitle: p.gigTitle,
+      buyerId: p.buyerId, sellerId: p.sellerId, packageName: p.packageName,
+      amount: p.budget, deliveryDays: p.deliveryDays, status: 'active', createdAt: now() };
+    db.contracts.push(contract); await persist('contracts', contract);
+    const milestone = { id: id(), contractId: contract.id, title: 'Project delivery', amount: p.budget,
+      dueDate: new Date(Date.now() + p.deliveryDays * 864e5).toISOString().slice(0, 10),
+      status: 'pending', submissionNote: '', revisionNote: '', createdAt: now() };
+    db.milestones.push(milestone); await persist('milestones', milestone);
+    const g = byId('gigs', p.gigId); if (g) { g.orders = (g.orders || 0) + 1; await persist('gigs', g); }
+    await notify(p.buyerId, `Your order was accepted: "${p.gigTitle}". Contract is now active.`, '#/contract/' + contract.id);
+    return res.json({ proposal: p, contract });
+  }
+  if (action === 'decline') {
+    if (req.user.id !== p.sellerId) return err(res, 403, 'Only the seller can decline this proposal.');
+    p.status = 'declined'; await persist('proposals', p);
+    await notify(p.buyerId, `Your order request for "${p.gigTitle}" was declined.`, '#/orders');
+    return res.json({ proposal: p });
+  }
+  if (action === 'withdraw') {
+    if (req.user.id !== p.buyerId) return err(res, 403, 'Only the buyer can withdraw this proposal.');
+    p.status = 'withdrawn'; await persist('proposals', p);
+    return res.json({ proposal: p });
+  }
+  return err(res, 400, 'Unknown action.');
+}));
+function contractView(c) {
+  const milestones = db.milestones.filter(m => m.contractId === c.id);
+  const released = milestones.filter(m => m.status === 'released').reduce((a, m) => a + m.amount, 0);
+  return { ...c, milestones, releasedAmount: released,
+    progress: milestones.length ? Math.round(milestones.filter(m => m.status === 'released').length / milestones.length * 100) : 0,
+    buyer: publicUser(byId('users', c.buyerId)), seller: publicUser(byId('users', c.sellerId)),
+    review: db.reviews.find(r => r.contractId === c.id) || null };
+}
+const isParty = (c, u) => c.buyerId === u.id || c.sellerId === u.id || u.role === 'admin';
+app.get('/api/contracts', auth, (req, res) =>
+  res.json({ contracts: db.contracts.filter(c => c.buyerId === req.user.id || c.sellerId === req.user.id).slice().reverse().map(contractView) }));
+app.get('/api/contracts/:id', auth, (req, res) => {
+  const c = byId('contracts', req.params.id);
+  if (!c) return err(res, 404, 'Contract not found.');
+  if (!isParty(c, req.user)) return err(res, 403, 'You are not part of this contract.');
+  res.json({ contract: contractView(c), messages: db.messages.filter(m => m.contractId === c.id) });
+});
+app.patch('/api/contracts/:id', auth, wrap(async (req, res) => {
+  const c = byId('contracts', req.params.id);
+  if (!c) return err(res, 404, 'Contract not found.');
+  const action = clean(req.body.action, 20);
+  if (action === 'complete') {
+    if (req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can complete the contract.');
+    const ms = db.milestones.filter(m => m.contractId === c.id);
+    if (!ms.length || ms.some(m => m.status !== 'released'))
+      return err(res, 409, 'Approve and release all milestones before completing the contract.');
+    c.status = 'completed'; c.completedAt = now(); await persist('contracts', c);
+    await notify(c.sellerId, `Contract completed: "${c.gigTitle}". Payment released.`, '#/contract/' + c.id);
+    return res.json({ contract: contractView(c) });
+  }
+  if (action === 'cancel') {
+    if (!isParty(c, req.user) || req.user.role === 'admin') return err(res, 403, 'Only the buyer or seller can cancel.');
+    if (c.status !== 'active') return err(res, 409, 'Only active contracts can be cancelled.');
+    c.status = 'cancelled'; await persist('contracts', c);
+    await notify(req.user.id === c.buyerId ? c.sellerId : c.buyerId, `Contract cancelled: "${c.gigTitle}".`, '#/orders');
+    return res.json({ contract: contractView(c) });
+  }
+  return err(res, 400, 'Unknown action.');
+}));
+
+/* ---------------- milestones ---------------- */
+app.post('/api/contracts/:id/milestones', auth, wrap(async (req, res) => {
+  const c = byId('contracts', req.params.id);
+  if (!c) return err(res, 404, 'Contract not found.');
+  if (req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can add milestones.');
+  if (c.status !== 'active') return err(res, 409, 'Milestones can only be added to active contracts.');
+  const title = clean(req.body.title, 120), amount = num(req.body.amount, 1, 100000);
+  if (title.length < 3 || amount == null) return err(res, 400, 'Milestone needs a title and an amount of at least $1.');
+  const m = { id: id(), contractId: c.id, title, amount,
+    dueDate: /^\d{4}-\d{2}-\d{2}$/.test(req.body.dueDate || '') ? req.body.dueDate : new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10),
+    status: 'pending', submissionNote: '', revisionNote: '', createdAt: now() };
+  db.milestones.push(m); await persist('milestones', m);
+  await notify(c.sellerId, `New milestone "${title}" ($${amount}) added to "${c.gigTitle}".`, '#/contract/' + c.id);
+  res.status(201).json({ milestone: m });
+}));
+app.patch('/api/milestones/:id', auth, wrap(async (req, res) => {
+  const m = byId('milestones', req.params.id);
+  if (!m) return err(res, 404, 'Milestone not found.');
+  const c = byId('contracts', m.contractId);
+  if (!c || req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can edit milestones.');
+  if (m.status !== 'pending') return err(res, 409, 'Only pending milestones can be edited.');
+  if (req.body.title != null) m.title = clean(req.body.title, 120) || m.title;
+  if (req.body.amount != null) { const a = num(req.body.amount, 1, 100000); if (a == null) return err(res, 400, 'Invalid amount.'); m.amount = a; }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(req.body.dueDate || '')) m.dueDate = req.body.dueDate;
+  await persist('milestones', m);
+  res.json({ milestone: m });
+}));
+app.delete('/api/milestones/:id', auth, wrap(async (req, res) => {
+  const m = byId('milestones', req.params.id);
+  if (!m) return err(res, 404, 'Milestone not found.');
+  const c = byId('contracts', m.contractId);
+  if (!c || req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can delete milestones.');
+  if (m.status !== 'pending') return err(res, 409, 'Only pending milestones can be deleted.');
+  db.milestones = db.milestones.filter(x => x.id !== m.id); await removeRecord('milestones', m.id);
+  res.json({ ok: true });
+}));
+app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
+  const m = byId('milestones', req.params.id);
+  if (!m) return err(res, 404, 'Milestone not found.');
+  const c = byId('contracts', m.contractId);
+  const action = req.params.action;
+  if (action === 'submit') {
+    if (req.user.id !== c.sellerId) return err(res, 403, 'Only the seller can submit work.');
+    if (!['pending', 'revision'].includes(m.status)) return err(res, 409, `Milestone is ${m.status}; it cannot be submitted now.`);
+    m.status = 'submitted'; m.submissionNote = clean(req.body.note, 1500); m.submittedAt = now();
+    await persist('milestones', m);
+    await notify(c.buyerId, `Work submitted for milestone "${m.title}" on "${c.gigTitle}".`, '#/contract/' + c.id);
+  } else if (action === 'approve') {
+    if (req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can approve work.');
+    if (m.status !== 'submitted') return err(res, 409, 'Milestone must be submitted before approval.');
+    m.status = 'released'; m.releasedAt = now();
+    await persist('milestones', m);
+    await notify(c.sellerId, `Milestone "${m.title}" approved — $${m.amount} released.`, '#/earnings');
+  } else if (action === 'revision') {
+    if (req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can request a revision.');
+    if (m.status !== 'submitted') return err(res, 409, 'Milestone must be submitted before requesting a revision.');
+    const note = clean(req.body.note, 1500);
+    if (note.length < 5) return err(res, 400, 'Please describe what needs to change.');
+    m.status = 'revision'; m.revisionNote = note;
+    await persist('milestones', m);
+    await notify(c.sellerId, `Revision requested on "${m.title}": ${note.slice(0, 120)}`, '#/contract/' + c.id);
+  } else return err(res, 400, 'Unknown action.');
+  res.json({ milestone: m, contract: contractView(c) });
+}));
+
+/* ---------------- messages & reviews ---------------- */
+async function postMessage(req, res, scope) {
+  const text = clean(req.body.text, 2000);
+  if (!text) return err(res, 400, 'Message cannot be empty.');
+  let otherId, link;
+  if (scope === 'contract') {
+    const c = byId('contracts', req.params.id);
+    if (!c) return err(res, 404, 'Contract not found.');
+    if (!isParty(c, req.user)) return err(res, 403, 'You are not part of this contract.');
+    otherId = req.user.id === c.buyerId ? c.sellerId : c.buyerId;
+    link = '#/contract/' + c.id;
+  } else {
+    const p = byId('proposals', req.params.id);
+    if (!p) return err(res, 404, 'Proposal not found.');
+    if (p.buyerId !== req.user.id && p.sellerId !== req.user.id) return err(res, 403, 'You are not part of this conversation.');
+    otherId = req.user.id === p.buyerId ? p.sellerId : p.buyerId;
+    link = '#/orders';
+  }
+  const m = { id: id(), contractId: scope === 'contract' ? req.params.id : null,
+    proposalId: scope === 'proposal' ? req.params.id : null,
+    senderId: req.user.id, senderName: req.user.name, text, createdAt: now() };
+  db.messages.push(m); await persist('messages', m);
+  await notify(otherId, `New message from ${req.user.name}`, link);
+  res.status(201).json({ message: m });
+}
+app.post('/api/contracts/:id/messages', auth, wrap((req, res) => postMessage(req, res, 'contract')));
+app.post('/api/proposals/:id/messages', auth, wrap((req, res) => postMessage(req, res, 'proposal')));
+app.get('/api/proposals/:id/messages', auth, (req, res) => {
+  const p = byId('proposals', req.params.id);
+  if (!p) return err(res, 404, 'Proposal not found.');
+  if (p.buyerId !== req.user.id && p.sellerId !== req.user.id) return err(res, 403, 'You are not part of this conversation.');
+  res.json({ messages: db.messages.filter(m => m.proposalId === p.id) });
+});
+app.post('/api/contracts/:id/review', auth, wrap(async (req, res) => {
+  const c = byId('contracts', req.params.id);
+  if (!c) return err(res, 404, 'Contract not found.');
+  if (req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can review this contract.');
+  if (c.status !== 'completed') return err(res, 409, 'Reviews open after the contract is completed.');
+  if (db.reviews.some(r => r.contractId === c.id)) return err(res, 409, 'You already reviewed this contract.');
+  const rating = Math.round(num(req.body.rating, 1, 5) ?? 0);
+  const comment = clean(req.body.comment, 1000);
+  if (!rating || comment.length < 5) return err(res, 400, 'Give a star rating and a short comment.');
+  const r = { id: id(), contractId: c.id, gigId: c.gigId, buyerId: c.buyerId, buyerName: req.user.name,
+    sellerId: c.sellerId, rating, comment, createdAt: now() };
+  db.reviews.push(r); await persist('reviews', r);
+  await notify(c.sellerId, `You received a ${rating}-star review for "${c.gigTitle}".`, '#/seller/' + c.sellerId);
+  res.status(201).json({ review: r });
+}));
+
+/* ---------------- notifications & dashboard ---------------- */
+app.get('/api/notifications', auth, (req, res) =>
+  res.json({ notifications: db.notifications.filter(n => n.userId === req.user.id).slice().reverse().slice(0, 50) }));
+app.patch('/api/notifications/read', auth, wrap(async (req, res) => {
+  for (const n of db.notifications.filter(n => n.userId === req.user.id && !n.read)) {
+    n.read = true; await persist('notifications', n);
+  }
+  res.json({ ok: true });
+}));
+app.get('/api/dashboard', auth, (req, res) => {
+  const u = req.user;
+  const myContracts = db.contracts.filter(c => c.buyerId === u.id || c.sellerId === u.id);
+  const myMilestones = db.milestones.filter(m => myContracts.some(c => c.id === m.contractId));
+  const months = {};
+  myMilestones.filter(m => m.status === 'released' && m.releasedAt).forEach(m => {
+    const k = m.releasedAt.slice(0, 7); months[k] = (months[k] || 0) + m.amount;
+  });
+  res.json({ role: u.role, stats: {
+      activeContracts: myContracts.filter(c => c.status === 'active').length,
+      completedContracts: myContracts.filter(c => c.status === 'completed').length,
+      pendingProposals: db.proposals.filter(p => (p.sellerId === u.id || p.buyerId === u.id) && p.status === 'pending').length,
+      released: myMilestones.filter(m => m.status === 'released').reduce((a, m) => a + m.amount, 0),
+      pending: myMilestones.filter(m => m.status !== 'released').reduce((a, m) => a + m.amount, 0),
+      gigs: db.gigs.filter(g => g.ownerId === u.id).length,
+      saved: db.favorites.filter(f => f.userId === u.id).length,
+      unread: db.notifications.filter(n => n.userId === u.id && !n.read).length,
+    },
+    earningsByMonth: Object.entries(months).sort().slice(-6).map(([month, amount]) => ({ month, amount })) });
+});
+
+/* ---------------- admin ---------------- */
+app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
+  res.json({ stats: {
+    buyers: db.users.filter(u => u.role === 'buyer').length,
+    sellers: db.users.filter(u => u.role === 'seller').length,
+    suspended: db.users.filter(u => u.status === 'suspended').length,
+    gigs: db.gigs.length, approvedGigs: db.gigs.filter(g => g.status === 'approved').length,
+    proposals: db.proposals.length, contracts: db.contracts.length,
+    activeContracts: db.contracts.filter(c => c.status === 'active').length,
+    completedContracts: db.contracts.filter(c => c.status === 'completed').length,
+    revenueVolume: db.milestones.filter(m => m.status === 'released').reduce((a, m) => a + m.amount, 0),
+    reviews: db.reviews.length, dbMode,
+  } });
+});
+app.get('/api/admin/users', auth, requireRole('admin'), (req, res) =>
+  res.json({ users: db.users.map(publicUser).slice().reverse() }));
+app.patch('/api/admin/users/:id', auth, requireRole('admin'), wrap(async (req, res) => {
+  const u = byId('users', req.params.id);
+  if (!u) return err(res, 404, 'User not found.');
+  if (u.role === 'admin') return err(res, 403, 'Admin accounts cannot be suspended.');
+  const status = clean(req.body.status, 20);
+  if (!['active', 'suspended'].includes(status)) return err(res, 400, 'Status must be active or suspended.');
+  u.status = status; await persist('users', u);
+  res.json({ user: publicUser(u) });
+}));
+app.get('/api/admin/gigs', auth, requireRole('admin'), (req, res) =>
+  res.json({ gigs: db.gigs.map(gigView).slice().reverse() }));
+app.patch('/api/admin/gigs/:id', auth, requireRole('admin'), wrap(async (req, res) => {
+  const g = byId('gigs', req.params.id);
+  if (!g) return err(res, 404, 'Gig not found.');
+  const status = clean(req.body.status, 20);
+  if (!['approved', 'pending', 'removed'].includes(status)) return err(res, 400, 'Invalid gig status.');
+  g.status = status; await persist('gigs', g);
+  await notify(g.ownerId, `Your gig "${g.title}" is now ${status}.`, '#/dashboard');
+  res.json({ gig: gigView(g) });
+}));
+app.get('/api/admin/proposals', auth, requireRole('admin'), (req, res) =>
+  res.json({ proposals: db.proposals.slice().reverse().map(p => ({ ...p,
+    buyerName: (byId('users', p.buyerId) || {}).name, sellerName: (byId('users', p.sellerId) || {}).name })) }));
+app.get('/api/admin/contracts', auth, requireRole('admin'), (req, res) =>
+  res.json({ contracts: db.contracts.slice().reverse().map(contractView) }));
+
+app.use('/api', (req, res) => err(res, 404, 'API route not found.'));
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  init().then(() => app.listen(port, () => console.log(`WorkNest running on http://localhost:${port} (db: ${dbMode})`)));
+}
+module.exports = app;

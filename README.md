@@ -1,0 +1,91 @@
+# WorkNest — Freelancing Marketplace
+
+**Live:** https://worknest-freelance-marketplace.vercel.app
+**Repository:** https://github.com/hariskhan123786/WORKNEST
+
+A full-stack freelancing marketplace in the style of Fiverr/Upwork, with three
+separate account types, gigs with priced packages, proposals that become
+contracts, a complete milestone lifecycle, chat, reviews and an admin
+dashboard.
+
+## Account types (enforced server-side)
+
+- **Buyer** — browse/search gigs, save favourites, send order requests,
+  manage contracts and milestones, approve work and release payment, chat,
+  leave reviews after completion.
+- **Seller / Creator** — rich public profile (cover, avatar, bio, skills,
+  languages, portfolio, rating, response time, member since, seller level),
+  multi-step gig publishing, order requests received (accept/decline),
+  milestone submission, earnings dashboard.
+- **Admin** — platform metrics (buyers, sellers, gigs, proposals, contracts,
+  revenue volume), user suspend/activate, gig moderation
+  (approve / hold / remove), proposal and contract lists. The admin account is
+  provisioned only from `ADMIN_EMAIL` / `ADMIN_PASSWORD` environment
+  variables — no credentials are in the code or UI.
+
+## Features
+
+- Premium responsive UI: hero with search, category tiles, gig cards with
+  generated SVG cover artwork and seller avatars, top-seller cards
+- Search, category filter, price range, sorting, pagination
+- Gig detail: gallery with cover variants, Basic/Standard/Premium package
+  tabs and comparison table, seller card, reviews, related gigs, order form
+- Multi-step gig creation/editing: overview → packages (price, delivery,
+  revisions, included features) → buyer requirements → review & publish
+- Proposals → auto-created contract + first milestone on seller accept
+- Milestones: create, edit, delete, due dates, overdue flags, submit work,
+  buyer approve (release) / request revision with notes, progress bar
+- Orders section, seller earnings (released/pending + monthly chart),
+  saved gigs / wishlist
+- Buyer–seller chat per proposal and per contract
+- Notifications, star reviews after completion, profile editing
+- Auth: scrypt password hashing + HMAC-signed tokens, role-based API routes,
+  suspended accounts blocked, input validation and clear error states
+
+## Tech stack
+
+- Frontend: HTML5, CSS3, vanilla JavaScript SPA (hash routing, no build step)
+- Backend: Node.js + Express REST API (`api/index.js`)
+- Database: PostgreSQL via `pg` when `DATABASE_URL` is set (Supabase-ready,
+  tables auto-created and seeded on boot); otherwise an in-memory seeded
+  demo store so the site works immediately
+- Deployment: Vercel serverless
+
+## Run locally
+
+```bash
+npm install
+npm start
+# open http://localhost:3000
+```
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Supabase/Postgres connection string for permanent data |
+| `JWT_SECRET` | Token signing secret (set a long random value in production) |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates/updates the admin account on boot |
+
+See [`docs/supabase-schema.sql`](docs/supabase-schema.sql) for the schema and
+step-by-step Supabase setup. `GET /api/health` reports the active database
+mode (`postgres` = permanent, `memory` = demo data that resets on restart).
+
+## API overview
+
+`GET /api/health` · `GET /api/categories` · `GET /api/gigs` (search/filter/
+sort/paginate) · `GET /api/gigs/:id` · `POST/PATCH/DELETE /api/gigs` (seller) ·
+`GET /api/sellers`, `GET /api/sellers/:id` ·
+`POST /api/auth/register|login` · `GET /api/auth/me` · `PATCH /api/profile` ·
+`GET/POST /api/favorites` · `POST/GET/PATCH /api/proposals` ·
+`GET/PATCH /api/contracts` · milestones CRUD + `submit|approve|revision` ·
+contract/proposal messages · `POST /api/contracts/:id/review` ·
+`GET /api/notifications` · `GET /api/dashboard` ·
+admin: `GET /api/admin/stats|users|gigs|proposals|contracts`,
+`PATCH /api/admin/users/:id`, `PATCH /api/admin/gigs/:id`
+
+## Notes
+
+- Demo seed sellers/gigs/reviews are sample marketplace content.
+- Payments are modelled as milestone release states; connect a payment
+  provider (e.g. Stripe) before handling real money.
