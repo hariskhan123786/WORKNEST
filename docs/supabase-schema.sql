@@ -60,6 +60,20 @@ create table if not exists worknest_offers (
   id text primary key, data jsonb not null, created_at timestamptz default now()
 );
 
+-- Row Level Security: no policies = anon/authenticated PostgREST access denied.
+-- The API connects as table owner via DATABASE_URL and is unaffected.
+alter table worknest_users enable row level security;
+alter table worknest_gigs enable row level security;
+alter table worknest_proposals enable row level security;
+alter table worknest_contracts enable row level security;
+alter table worknest_milestones enable row level security;
+alter table worknest_messages enable row level security;
+alter table worknest_reviews enable row level security;
+alter table worknest_notifications enable row level security;
+alter table worknest_favorites enable row level security;
+alter table worknest_requests enable row level security;
+alter table worknest_offers enable row level security;
+
 -- Helpful expression indexes (optional)
 create index if not exists idx_worknest_users_email on worknest_users ((data->>'email'));
 create index if not exists idx_worknest_users_role on worknest_users ((data->>'role'));

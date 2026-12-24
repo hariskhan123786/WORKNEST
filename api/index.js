@@ -7,7 +7,10 @@ const express = require('express');
 const crypto = require('crypto');
 const path = require('path');
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"});next();});
+app.use(express.json({ limit: '256kb' }));
 app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: '1h', etag: true, setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400') }));
 app.set('etag', 'strong');
 const id = () => crypto.randomUUID();
@@ -34,7 +37,7 @@ function verifyPassword(p, stored) {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   } catch { return false; }
 }
-const SECRET = process.env.JWT_SECRET || 'worknest-dev-secret-set-JWT_SECRET-in-production';
+const SECRET = process.env.JWT_SECRET || (process.env.NODE_ENV==='production'||process.env.VERCEL ? crypto.randomBytes(32).toString('hex') : 'worknest-dev-secret');
 function signToken(u) {
   const body = Buffer.from(JSON.stringify({ id: u.id, role: u.role, exp: Date.now() + 7 * 864e5 })).toString('base64url');
   return body + '.' + crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
@@ -224,24 +227,29 @@ function init() {
     if (process.env.DATABASE_URL) {
       try {
         const { Pool } = require('pg');
-        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
+        pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: true }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
         await Promise.all(COLLECTIONS.map(c => pool.query(`CREATE TABLE IF NOT EXISTS worknest_${c} (
             id TEXT PRIMARY KEY, data JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT now())`)));
-        const lockClient = await pool.connect();
-        try {
-          await lockClient.query('SELECT pg_advisory_lock(727272)');
-          await loadFromPg();
-          dbMode = 'postgres';
-          if (!db.users.length) {
+        // Deny direct PostgREST/anon access; API connects as table owner.
+        await Promise.all(COLLECTIONS.map(c => pool.query(`ALTER TABLE worknest_${c} ENABLE ROW LEVEL SECURITY`)));
+        // NOTE: no session advisory lock — Supabase transaction pooler can
+        // leak it and block every later instance. Seed claim row instead.
+        await pool.query(`CREATE TABLE IF NOT EXISTS worknest_meta (key TEXT PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now())`);
+        await loadFromPg();
+        dbMode = 'postgres';
+        if (!db.users.length) {
+          const claim = await pool.query(`INSERT INTO worknest_meta (key) VALUES ('seeded') ON CONFLICT (key) DO NOTHING`);
+          if (claim.rowCount === 1) {
             seed();
             await Promise.all(COLLECTIONS.flatMap(c => db[c].map(r => persist(c, r))));
           } else {
-            const removed = await dedupeSeedData();
-            if (removed) console.log('Removed duplicate seed records:', removed);
+            await new Promise(r => setTimeout(r, 2500));
+            await loadFromPg();
+            if (!db.users.length) seed();
           }
-        } finally {
-          await lockClient.query('SELECT pg_advisory_unlock(727272)').catch(() => {});
-          lockClient.release();
+        } else {
+          const removed = await dedupeSeedData();
+          if (removed) console.log('Removed duplicate seed records:', removed);
         }
       } catch (e) {
         console.error('Postgres init failed, falling back to memory:', e.message);
@@ -286,9 +294,10 @@ function userStats() {
   statsCache = { reviews, jobs, gigs, gigReviews, avg };
   return statsCache;
 }
-function publicUser(u) {
+function publicUser(u, includePrivate) {
   if (!u) return null;
-  const { password, ...rest } = u;
+  const { password, email, ...rest } = u;
+  if (includePrivate === true) rest.email = email;
   const st = userStats(), rs = st.reviews[u.id] || [];
   rest.rating = st.avg(rs); rest.reviewCount = rs.length;
   rest.completedJobs = st.jobs[u.id] || 0;
@@ -317,10 +326,75 @@ async function notify(userId, text, link = '') {
   const n = { id: id(), userId, text, link, read: false, createdAt: now() };
   db.notifications.push(n); await persist('notifications', n);
 }
-function auth(req, res, next) {
-  const payload = readToken((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
-  if (!payload) return err(res, 401, 'Please sign in to continue.');
-  const user = byId('users', payload.id);
+/* ---------------- Supabase Auth (GoTrue) ----------------
+   Enabled when SUPABASE_ANON_KEY is set (SUPABASE_URL optional: derived
+   from the pooler DATABASE_URL user postgres.<ref>). Profiles/roles live
+   in worknest_users keyed by the Supabase user id. Local scrypt auth is
+   the fallback when Supabase Auth is not configured, and existing local
+   accounts are migrated on first successful login. */
+const SUPABASE_URL = (process.env.SUPABASE_URL || (() => {
+  const m = String(process.env.DATABASE_URL || '').match(/postgres\.([a-z0-9]+)[:@]/i);
+  return m ? `https://${m[1]}.supabase.co` : '';
+})()).replace(/\/$/, '');
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || '';
+const supabaseAuthOn = () => !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+async function supaAuth(pathname, { method = 'POST', body, token } = {}) {
+  const res = await fetch(SUPABASE_URL + '/auth/v1' + pathname, {
+    method, headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+const supaTokenCache = new Map();
+async function syncSupabaseProfile(supaUser, fallback = {}) {
+  const meta = supaUser.user_metadata || {};
+  let u = db.users.find(x => x.id === supaUser.id) || db.users.find(x => x.email === String(supaUser.email||'').toLowerCase());
+  const role = ['buyer','seller'].includes(meta.role) ? meta.role : (['buyer','seller'].includes(fallback.role) ? fallback.role : 'buyer');
+  if (!u) {
+    u = { id: supaUser.id, name: clean(meta.name || fallback.name || 'WorkNest User', 80),
+      email: String(supaUser.email || fallback.email || '').toLowerCase(), role, status: 'active',
+      headline: clean(fallback.headline,120), bio: clean(fallback.bio,1200),
+      skills: Array.isArray(fallback.skills) ? fallback.skills.map(x=>clean(x,40)).filter(Boolean).slice(0,15) : [],
+      languages: ['English'], location: clean(fallback.location,80), responseTime: 'within a day',
+      sellerLevel: role === 'seller' ? 'New Seller' : '', portfolio: [],
+      avatarHue: Math.floor(Math.random()*360), password: '', authProvider: 'supabase', createdAt: now() };
+    db.users.push(u); await persist('users', u);
+  } else if (u.id !== supaUser.id) {
+    // migrate existing local profile onto the Supabase identity
+    const oldId = u.id; u.id = supaUser.id; u.authProvider = 'supabase'; u.password = '';
+    for (const c of COLLECTIONS) for (const r of db[c]) {
+      let dirty = false;
+      for (const f of ['ownerId','buyerId','sellerId','senderId','userId']) if (r[f] === oldId) { r[f] = u.id; dirty = true; }
+      if (dirty && c !== 'users') await persist(c, r);
+    }
+    await removeRecord('users', oldId); await persist('users', u);
+  }
+  return u;
+}
+async function userFromSupabaseToken(token) {
+  const hit = supaTokenCache.get(token);
+  if (hit && Date.now() - hit.at < 60000) return hit.user;
+  const { ok, data } = await supaAuth('/user', { method: 'GET', token });
+  if (!ok || !data.id) return null;
+  const user = await syncSupabaseProfile(data);
+  supaTokenCache.set(token, { at: Date.now(), user });
+  if (supaTokenCache.size > 500) supaTokenCache.clear();
+  return user;
+}
+async function auth(req, res, next) {
+  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  let user = null;
+  if (supabaseAuthOn() && raw.split('.').length === 3) {
+    try { user = await userFromSupabaseToken(raw); } catch (e) { console.error('supabase auth verify failed', e.message); }
+  }
+  if (!user) {
+    const payload = readToken(raw);
+    if (!payload) return err(res, 401, 'Please sign in to continue.');
+    user = byId('users', payload.id);
+  }
   if (!user) return err(res, 401, 'Account no longer exists.');
   if (user.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
   req.user = user; next();
@@ -329,9 +403,14 @@ const requireRole = (...roles) => (req, res, next) =>
   roles.includes(req.user.role) ? next() : err(res, 403, `This action is for ${roles.join(' / ')} accounts only.`);
 const wrap = fn => (req, res) => Promise.resolve(fn(req, res)).catch(e => { console.error(e); err(res, 500, 'Something went wrong. Please try again.'); });
 
+/* rate limiting (per instance; auth stricter) */
+const rlBuckets=new Map();
+function rateLimit(max,windowMs){return(req,res,next)=>{const k=req.ip+':'+req.path,nowMs=Date.now();let b=rlBuckets.get(k);if(!b||nowMs>b.reset){b={count:0,reset:nowMs+windowMs};rlBuckets.set(k,b);}if(++b.count>max)return err(res,429,'Too many attempts. Please wait a few minutes and try again.');next();};}
+setInterval(()=>{const n=Date.now();for(const[k,b]of rlBuckets)if(n>b.reset)rlBuckets.delete(k);},60000).unref?.();
+
 /* ---------------- health / discovery ---------------- */
 app.get('/api/health', (req, res) => res.json({
-  ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres',
+  ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres', authMode: supabaseAuthOn() ? 'supabase' : 'local',
   counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length },
   time: now(),
 }));
@@ -377,6 +456,7 @@ app.get('/api/gigs', publicCache, (req, res) => {
 app.get('/api/gigs/:id', wrap(async (req, res) => {
   const g = byId('gigs', req.params.id);
   if (!g || g.status === 'removed') return err(res, 404, 'Gig not found.');
+  if (g.status !== 'approved') { const payload = readToken((req.headers.authorization||'').replace(/^Bearer\s+/i,'')); const viewer = payload && byId('users', payload.id); if (!viewer || (viewer.id !== g.ownerId && viewer.role !== 'admin')) return err(res, 404, 'Gig not found.'); }
   g.views = (g.views || 0) + 1; await persist('gigs', g);
   res.json({ gig: gigView(g, true),
     reviews: db.reviews.filter(r => r.sellerId === g.ownerId).slice(-10).reverse(),
@@ -398,13 +478,21 @@ app.get('/api/sellers/:id', (req, res) => {
 });
 
 /* ---------------- auth & profile ---------------- */
-app.post('/api/auth/register', wrap(async (req, res) => {
+app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) => {
   const name = clean(req.body.name, 80), email = clean(req.body.email, 160).toLowerCase();
   const password = String(req.body.password || ''), role = clean(req.body.role, 20);
   if (name.length < 2) return err(res, 400, 'Please enter your full name.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 400, 'Please enter a valid email address.');
-  if (password.length < 8) return err(res, 400, 'Password must be at least 8 characters.');
+  if (password.length < 8 || password.length > 128) return err(res, 400, 'Password must be 8–128 characters.');
   if (!['buyer', 'seller'].includes(role)) return err(res, 400, 'Choose whether you are joining as a Buyer or a Seller.');
+  if (supabaseAuthOn()) {
+    const { ok, data } = await supaAuth('/signup', { body: { email, password, data: { name, role } } });
+    if (!ok) return err(res, data.status === 422 ? 409 : 400, data.msg || data.message || 'Could not create account. If you already registered, please sign in.');
+    const supaUser = data.user || data;
+    const u = await syncSupabaseProfile({ ...supaUser, email, user_metadata: { name, role } }, { name, email, role, headline: req.body.headline, bio: req.body.bio, skills: req.body.skills, location: req.body.location });
+    if (!data.access_token) return res.status(202).json({ needsEmailConfirmation: true, message: 'Account created. Please confirm your email, then sign in.', user: publicUser(u, true) });
+    return res.status(201).json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+  }
   if (db.users.some(u => u.email === email)) return err(res, 409, 'An account with this email already exists. Please sign in.');
   const u = { id: id(), name, email, role, status: 'active',
     headline: clean(req.body.headline, 120), bio: clean(req.body.bio, 1200),
@@ -414,16 +502,51 @@ app.post('/api/auth/register', wrap(async (req, res) => {
     portfolio: [], avatarHue: Math.floor(Math.random() * 360),
     password: hashPassword(password), createdAt: now() };
   db.users.push(u); await persist('users', u);
-  res.status(201).json({ token: signToken(u), user: publicUser(u) });
+  res.status(201).json({ token: signToken(u), user: publicUser(u, true), authMode: 'local' });
 }));
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
   const email = clean(req.body.email, 160).toLowerCase();
-  const u = db.users.find(x => x.email === email);
-  if (!u || !verifyPassword(String(req.body.password || ''), u.password)) return err(res, 401, 'Incorrect email or password.');
-  if (u.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
-  res.json({ token: signToken(u), user: publicUser(u) });
-});
-app.get('/api/auth/me', auth, (req, res) => res.json({ user: publicUser(req.user) }));
+  const pw = String(req.body.password || '').slice(0,128);
+  const local = db.users.find(x => x.email === email);
+  const isAdminLogin = local && local.role === 'admin';
+  if (supabaseAuthOn() && !isAdminLogin) {
+    const { ok, data } = await supaAuth('/token?grant_type=password', { body: { email, password: pw } });
+    if (ok && data.access_token) {
+      const u = await syncSupabaseProfile(data.user);
+      if (u.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
+      return res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+    }
+    // migrate a pre-Supabase local account after proving the old password
+    if (local && local.password && verifyPassword(pw, local.password)) {
+      const role = ['buyer','seller'].includes(local.role) ? local.role : 'buyer';
+      await supaAuth('/signup', { body: { email, password: pw, data: { name: local.name, role } } });
+      const retry = await supaAuth('/token?grant_type=password', { body: { email, password: pw } });
+      if (retry.ok && retry.data.access_token) {
+        const u = await syncSupabaseProfile(retry.data.user, { name: local.name, email, role });
+        return res.json({ token: retry.data.access_token, refreshToken: retry.data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+      }
+      return err(res, 401, 'Please confirm your email, then sign in again.');
+    }
+    return err(res, 401, 'Incorrect email or password.');
+  }
+  if (!local) { verifyPassword(pw, hashPassword('dummy')); return err(res, 401, 'Incorrect email or password.'); }
+  if (!verifyPassword(pw, local.password)) return err(res, 401, 'Incorrect email or password.');
+  if (local.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
+  res.json({ token: signToken(local), user: publicUser(local, true), authMode: 'local' });
+}));
+app.post('/api/auth/refresh', rateLimit(30,15*60*1000), wrap(async (req, res) => {
+  if (!supabaseAuthOn()) return err(res, 400, 'Refresh is only available with Supabase Auth.');
+  const { ok, data } = await supaAuth('/token?grant_type=refresh_token', { body: { refresh_token: clean(req.body.refreshToken, 500) } });
+  if (!ok || !data.access_token) return err(res, 401, 'Session expired. Please sign in again.');
+  const u = await syncSupabaseProfile(data.user);
+  res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true) });
+}));
+app.post('/api/auth/logout', wrap(async (req, res) => {
+  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (supabaseAuthOn() && raw.split('.').length === 3) { supaTokenCache.delete(raw); await supaAuth('/logout', { token: raw }).catch(() => {}); }
+  res.json({ ok: true });
+}));
+app.get('/api/auth/me', auth, (req, res) => res.json({ user: publicUser(req.user, true) }));
 app.patch('/api/profile', auth, wrap(async (req, res) => {
   const u = req.user;
   if (req.body.name != null) { const n = clean(req.body.name, 80); if (n.length < 2) return err(res, 400, 'Name is too short.'); u.name = n; }
@@ -432,7 +555,7 @@ app.patch('/api/profile', auth, wrap(async (req, res) => {
   if (Array.isArray(req.body.languages)) u.languages = req.body.languages.map(s => clean(s, 40)).filter(Boolean).slice(0, 8);
   if (Array.isArray(req.body.portfolio)) u.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development' })).filter(p => p.title);
   await persist('users', u);
-  res.json({ user: publicUser(u) });
+  res.json({ user: publicUser(u, true) });
 }));
 
 /* ---------------- gigs CRUD (seller) ---------------- */
@@ -787,7 +910,7 @@ app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
   } });
 });
 app.get('/api/admin/users', auth, requireRole('admin'), (req, res) =>
-  res.json({ users: db.users.map(publicUser).slice().reverse() }));
+  res.json({ users: db.users.map(u=>publicUser(u,true)).slice().reverse() }));
 app.patch('/api/admin/users/:id', auth, requireRole('admin'), wrap(async (req, res) => {
   const u = byId('users', req.params.id);
   if (!u) return err(res, 404, 'User not found.');
@@ -795,7 +918,7 @@ app.patch('/api/admin/users/:id', auth, requireRole('admin'), wrap(async (req, r
   const status = clean(req.body.status, 20);
   if (!['active', 'suspended'].includes(status)) return err(res, 400, 'Status must be active or suspended.');
   u.status = status; await persist('users', u);
-  res.json({ user: publicUser(u) });
+  res.json({ user: publicUser(u,true) });
 }));
 app.get('/api/admin/gigs', auth, requireRole('admin'), (req, res) =>
   res.json({ gigs: db.gigs.map(gigView).slice().reverse() }));

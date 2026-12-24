@@ -3,6 +3,7 @@
 const $ = s => document.querySelector(s);
 const app = $('#app');
 let token = localStorage.getItem('wn_token') || '';
+let refreshToken = localStorage.getItem('wn_refresh') || '';
 let user = JSON.parse(localStorage.getItem('wn_user') || 'null');
 let savedIds = new Set();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
@@ -30,7 +31,21 @@ async function api(path, opts = {}) {
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
-  const data = await res.json().catch(() => ({}));
+  let data = await res.json().catch(() => ({}));
+  if (res.status === 401 && refreshToken && !path.startsWith('/api/auth/')) {
+    try {
+      const rr = await fetch('/api/auth/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }) });
+      const rd = await rr.json().catch(() => ({}));
+      if (rr.ok && rd.token) {
+        setSession(rd.token, rd.user, rd.refreshToken);
+        const retry = await fetch(path, { method: opts.method || 'GET',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+          body: opts.body ? JSON.stringify(opts.body) : undefined });
+        data = await retry.json().catch(() => ({}));
+        if (retry.ok) { if (cacheable) apiCache.set(path, { at: Date.now(), data }); return data; }
+      }
+    } catch { /* fall through */ }
+  }
   if (!res.ok) throw new Error(data.error || 'Request failed. Please try again.');
   if (cacheable) apiCache.set(path, { at: Date.now(), data });
   return data;
@@ -47,10 +62,12 @@ function skeletonHome() {
     <section class="section"><div class="wrap"><div class="sk skLine w40"></div>
     <div class="grid">${'<div class="sk skGig"></div>'.repeat(3)}</div></div></section>`;
 }
-function setSession(t, u) {
-  token = t; user = u;
-  if (t) { localStorage.setItem('wn_token', t); localStorage.setItem('wn_user', JSON.stringify(u)); }
-  else { localStorage.removeItem('wn_token'); localStorage.removeItem('wn_user'); savedIds = new Set(); }
+function setSession(t, u, refresh) {
+  token = t || ''; user = u || null;
+  if (refresh !== undefined) refreshToken = refresh || '';
+  if (t) { localStorage.setItem('wn_token', t); localStorage.setItem('wn_user', JSON.stringify(u));
+    if (refreshToken) localStorage.setItem('wn_refresh', refreshToken); else localStorage.removeItem('wn_refresh'); }
+  else { localStorage.removeItem('wn_token'); localStorage.removeItem('wn_user'); localStorage.removeItem('wn_refresh'); refreshToken = ''; savedIds = new Set(); }
   renderAuth();
 }
 async function loadSaved() {
@@ -214,9 +231,11 @@ function renderHome(home) {
   </div></section>
   <section class="section servicesSection"><div class="wrap">
     <div class="headRow"><div><p class="eyebrow">Services</p><h2>Explore services</h2><p class="sectionSub">Development, design, writing, video and more — clear packages, real ratings, milestone-tracked delivery.</p></div><a class="btn ghost" href="#/gigs">Browse all gigs →</a></div>
-    <div class="catGrid">${cats.map(c => `<a class="catCard" href="#/gigs?category=${encodeURIComponent(c.name)}">
+    <div class="catGrid">${cats.map((c, i) => `<a class="catCard" style="--i:${i}" href="#/gigs?category=${encodeURIComponent(c.name)}">
+      <span class="catGlow" aria-hidden="true"></span>
       <div class="catIcon" style="background:${CAT_COLORS[c.name] || '#eef7f2'}">${CAT_ICONS[c.name] || '✦'}</div>
-      <b>${esc(c.name)}</b><p>${c.gigs} gig${c.gigs === 1 ? '' : 's'} available</p></a>`).join('')}</div>
+      <b>${esc(c.name)}</b><p>${c.gigs} gig${c.gigs === 1 ? '' : 's'} available</p>
+      <span class="catExplore">Explore services <i>→</i></span></a>`).join('')}</div>
   </div></section>
   <section class="section stepsSection"><div class="wrap">
     <div class="headRow"><div><p class="eyebrow">How WorkNest works</p><h2>From brief to done, in four clear steps</h2></div><a class="btn ghost" href="#/how">Full guide →</a></div>
@@ -526,7 +545,7 @@ function viewLogin() {
     e.preventDefault();
     try {
       const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#lEmail').value.trim(), password: $('#lPass').value } });
-      setSession(d.token, d.user); await loadSaved();
+      setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
       toast(`Welcome back, ${d.user.name.split(' ')[0]}!`);
       location.hash = d.user.role === 'admin' ? '#/admin' : '#/dashboard';
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -576,7 +595,8 @@ function viewRegister() {
         headline: role === 'seller' ? $('#rHeadline').value.trim() : '',
         skills: role === 'seller' ? $('#rSkills').value.split(',').map(s => s.trim()).filter(Boolean) : [],
       } });
-      setSession(d.token, d.user); await loadSaved();
+      if (d.needsEmailConfirmation) { toast(d.message || 'Please confirm your email, then sign in.'); location.hash = '#/login'; return; }
+      setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
       toast(role === 'seller' ? 'Seller account created — publish your first gig!' : 'Buyer account created — start browsing gigs!');
       location.hash = role === 'seller' ? '#/create-gig' : '#/gigs';
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -603,7 +623,7 @@ function dashShell(active, title, subtitle, content) {
       <div id="dashContent">${content}</div>
     </div></div></section>`;
   $('#logoutLink').addEventListener('click', e => {
-    e.preventDefault(); setSession('', null); toast('Signed out. See you soon!'); location.hash = '#/';
+    e.preventDefault(); api('/api/auth/logout', { method: 'POST' }).catch(() => {}); setSession('', null); toast('Signed out. See you soon!'); location.hash = '#/';
   });
 }
 function requireAuth() {

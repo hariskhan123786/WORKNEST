@@ -39,8 +39,12 @@ dashboard.
   saved gigs / wishlist
 - Buyer–seller chat per proposal and per contract
 - Notifications, star reviews after completion, profile editing
-- Auth: scrypt password hashing + HMAC-signed tokens, role-based API routes,
-  suspended accounts blocked, input validation and clear error states
+- Auth: **Supabase Auth** (email/password, refresh tokens, email confirmation)
+  when `SUPABASE_ANON_KEY` is set — profiles/roles sync into the marketplace
+  database and pre-existing local accounts migrate on first login. Local
+  scrypt + HMAC tokens remain as fallback and for the env-provisioned admin.
+  Role-based API routes, suspended accounts blocked, auth rate limiting,
+  security headers/CSP, RLS enabled on all tables (no anon PostgREST access)
 
 ## Fiverr-style marketplace features
 
@@ -71,7 +75,9 @@ npm start
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | Supabase/Postgres connection string for permanent data |
-| `JWT_SECRET` | Token signing secret (set a long random value in production) |
+| `JWT_SECRET` | Local/admin token signing secret (long random value) |
+| `SUPABASE_ANON_KEY` | Enables Supabase Auth (public anon key from Supabase → Settings → API) |
+| `SUPABASE_URL` | Optional; derived from `DATABASE_URL` pooler user when omitted |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates/updates the admin account on boot |
 
 See [`docs/supabase-schema.sql`](docs/supabase-schema.sql) for the schema and

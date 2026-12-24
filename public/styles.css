@@ -425,3 +425,27 @@ h1 .hl::after{content:"";position:absolute;left:0;right:0;bottom:4px;height:12px
   .bottomNav a:active{transform:scale(.96)}
   .sellerCard::before{height:64px}
 }
+
+/* ===== animated services + polish ===== */
+.servicesSection{position:relative;overflow:hidden;background:radial-gradient(700px 320px at 8% 0,#e9f6ee,transparent 60%),radial-gradient(640px 300px at 96% 12%,#fff3d6,transparent 58%),linear-gradient(180deg,#fff,#fbfaf5)}
+.catCard{isolation:isolate;transform-style:preserve-3d;will-change:transform}
+.catCard.reveal{transform:translateY(34px) scale(.96);transition:opacity .7s ease,transform .7s cubic-bezier(.18,.9,.24,1.12),box-shadow .3s,border-color .3s;transition-delay:calc(var(--i,0)*70ms)}
+.catCard.reveal.in{transform:none}
+.catCard::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(115deg,transparent 30%,rgba(245,185,66,.22) 48%,transparent 64%);transform:translateX(-120%);transition:transform .8s ease}
+.catCard:hover::before,.catCard:focus-visible::before{transform:translateX(120%)}
+.catCard:hover,.catCard:focus-visible{transform:translateY(-7px) rotate(-.4deg);box-shadow:0 24px 48px rgba(11,61,46,.16)}
+.catGlow{position:absolute;width:150px;height:150px;border-radius:50%;right:-55px;bottom:-70px;background:radial-gradient(circle,rgba(15,118,110,.20),transparent 68%);transition:transform .5s ease;z-index:-1}
+.catCard:hover .catGlow{transform:scale(1.7)}
+.catIcon{transition:transform .45s cubic-bezier(.2,.9,.3,1.5);box-shadow:inset 0 0 0 1px rgba(11,61,46,.06)}
+.catCard:hover .catIcon{transform:translateY(-4px) rotate(-7deg) scale(1.12);animation:iconBob 1.1s ease-in-out infinite}
+@keyframes iconBob{50%{transform:translateY(-8px) rotate(4deg) scale(1.12)}}
+.catExplore{display:inline-flex;gap:6px;align-items:center;margin-top:14px;font-size:13px;font-weight:900;color:var(--brand2)}
+.catExplore i{font-style:normal;transition:transform .3s}
+.catCard:hover .catExplore i{transform:translateX(5px)}
+.catCard:focus-visible{outline:3px solid rgba(15,118,110,.45);outline-offset:3px}
+.gigCard:hover,.sellerCard:hover,.stepCard:hover{transform:translateY(-6px)}
+.sellerCard .avatar{transition:transform .4s cubic-bezier(.2,.9,.3,1.4)}
+.sellerCard:hover .avatar{transform:scale(1.08) rotate(-3deg)}
+.headRow h2{letter-spacing:-.02em}
+@media(max-width:720px){.catCard:hover{transform:translateY(-3px)}.catExplore{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.catCard.reveal{transform:none;transition-delay:0ms}.catCard:hover .catIcon{animation:none}}
