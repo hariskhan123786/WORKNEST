@@ -927,3 +927,19 @@ video.mediaPreview{object-fit:contain;background:#000}
   .corpHero .marqueeTrack,.corpHero .stageFloat,.corpHero .stageMain{animation:none}
   .corpSection .reveal,.corpDark .reveal,.corpFeatures .reveal,.corpReviews .reveal{transform:none}
 }
+
+/* demo labels, payments note, captcha */
+.demoTag{position:absolute;left:12px;top:12px;background:#12211b;color:#f5b942;font-size:11px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;padding:5px 10px;border-radius:6px;z-index:2}
+.demoBadge{display:inline-block;background:#12211b;color:#f5b942;font-size:11px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;padding:4px 9px;border-radius:6px;margin-bottom:10px}
+.sellerCard .demoBadge{position:absolute;left:14px;top:14px;margin:0}
+.sellerCard{position:relative}
+.demoStrip{background:#12211b;color:#e9f2ec;padding:14px 0;font-size:14.5px;line-height:1.55}
+.demoStrip b{color:#f5b942}
+.paymentsNote{border:1px solid #e8d9ae;background:#fdf6e0}
+#captchaBox:empty{display:none}
+#captchaBox iframe{max-width:100%}
+.gigCover svg text{user-select:none}
+
+.footerNote{background:#0a1f17;color:#b9cdc2;font-size:13px;line-height:1.6;padding:14px max(20px,calc((100vw - 1180px)/2));border-top:1px solid rgba(255,255,255,.08)}
+
+.demoChip{background:#12211b!important;color:#f5b942!important;font-weight:800}

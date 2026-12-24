@@ -107,3 +107,9 @@ create table if not exists worknest_media (
 );
 alter table worknest_reports enable row level security;
 alter table worknest_media enable row level security;
+
+-- Uploads: with SUPABASE_SERVICE_ROLE_KEY set in the server environment,
+-- the API creates a private Supabase Storage bucket "worknest-media"
+-- (SUPABASE_STORAGE_BUCKET to override) and stores new uploads there,
+-- serving short-lived signed URLs via GET /api/media/:id.
+-- worknest_media rows then hold metadata + storagePath instead of base64.

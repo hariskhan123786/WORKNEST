@@ -68,7 +68,7 @@ async function api(path, opts = {}) {
   const run = (async () => {
   const res = await fetch(path, {
     method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    headers: { 'Content-Type': 'application/json', ...((opts.token || token) ? { Authorization: 'Bearer ' + (opts.token || token) } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let data = await res.json().catch(() => ({}));
@@ -114,6 +114,38 @@ async function loadSaved() {
   if (!user) return;
   try { const d = await api('/api/favorites'); savedIds = new Set(d.ids); } catch { /* ignore */ }
 }
+
+/* ---------- site config + captcha (Turnstile when configured) ---------- */
+let siteConfig = null;
+async function loadConfig() {
+  if (siteConfig) return siteConfig;
+  try { siteConfig = await api('/api/config'); } catch { siteConfig = {}; }
+  return siteConfig;
+}
+const honeypotField = '<div style="position:absolute;left:-9999px;top:-9999px" aria-hidden="true"><label>Website<input name="website" id="hpWebsite" tabindex="-1" autocomplete="off"></label></div>';
+let turnstileWidget = null;
+async function mountCaptcha() {
+  const cfg = await loadConfig();
+  const box = document.getElementById('captchaBox');
+  if (!box || !cfg.turnstileSiteKey) return;
+  if (!window.turnstile) {
+    await new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      sc.onload = resolve; sc.onerror = reject; document.head.appendChild(sc);
+    }).catch(() => {});
+  }
+  if (window.turnstile && document.getElementById('captchaBox'))
+    turnstileWidget = window.turnstile.render('#captchaBox', { sitekey: cfg.turnstileSiteKey, theme: 'light' });
+}
+function captchaPayload() {
+  const hp = document.getElementById('hpWebsite');
+  let captchaToken = '';
+  try { if (window.turnstile && turnstileWidget != null) captchaToken = window.turnstile.getResponse(turnstileWidget) || ''; } catch {}
+  return { website: hp ? hp.value : '', captchaToken };
+}
+const demoBadge = label => `<span class="demoBadge" title="Sample listing shown for demonstration">${label || 'Demo'}</span>`;
+const paymentsNote = '<div class="note paymentsNote"><b>Payments are tracking-only right now.</b> Milestone amounts and approvals are recorded in WorkNest, but no real money moves until a payment merchant account (Stripe / JazzCash / Easypaisa) is connected. Agree payment terms in chat before starting work.</div>';
 
 /* ---------- uploads ---------- */
 function fileToDataUrl(file) {
@@ -165,44 +197,69 @@ async function switchRole() {
   } catch (err) { toast(err.message); }
 }
 
-/* ---------- cover artwork (uploaded image or plain title card) ---------- */
+/* ---------- gig cover: uploaded thumbnail first, else a professional
+   editorial template (muted palette, strong type, no clipart) ---------- */
+const COVER_THEMES = {
+  'Development':      { bg: '#0d2137', panel: '#123152', ink: '#f4f7fb', sub: 'rgba(226,238,250,.72)', accent: '#e8b44a' },
+  'Design':           { bg: '#2b1a2e', panel: '#3d2542', ink: '#faf3fa', sub: 'rgba(245,230,245,.72)', accent: '#e8b44a' },
+  'Writing':          { bg: '#f3ead8', panel: '#e7d9bd', ink: '#2a2118', sub: 'rgba(64,50,32,.72)', accent: '#0f6b4f' },
+  'Marketing':        { bg: '#33190d', panel: '#4a2412', ink: '#fdf3ec', sub: 'rgba(252,232,218,.74)', accent: '#e8b44a' },
+  'Data':             { bg: '#0b2e2a', panel: '#11423c', ink: '#effaf6', sub: 'rgba(214,242,233,.72)', accent: '#e8b44a' },
+  'Video & Animation':{ bg: '#16161f', panel: '#23232f', ink: '#f5f5fa', sub: 'rgba(226,226,240,.72)', accent: '#e8b44a' },
+  'Business':         { bg: '#1d2733', panel: '#2a3746', ink: '#f2f6fa', sub: 'rgba(220,232,242,.72)', accent: '#e8b44a' },
+  'Music & Audio':    { bg: '#2e1420', panel: '#421d2f', ink: '#fdf1f5', sub: 'rgba(250,226,235,.74)', accent: '#e8b44a' },
+};
 function coverSVG(gig, variant = 0) {
   if (gig.imageUrl) return `<img class="coverImg" src="${esc(gig.imageUrl)}" alt="${esc(gig.title || 'Gig thumbnail')}" loading="lazy">`;
-  variant = variant || gig.coverStyle || 0;
-  const hue = ((gig.hue == null ? 160 : gig.hue) + variant * 24) % 360;
-  const icon = (gig.category || 'W').charAt(0);
-  const cleanTitle = String(gig.title || 'Professional service').replace(/^I will\s+/i, '');
-  const words = cleanTitle.split(' ');
+  const style = ((variant || gig.coverStyle || 0) % 3 + 3) % 3;
+  const t = COVER_THEMES[gig.category] || COVER_THEMES.Business;
+  const cleanTitle = String(gig.title || 'Professional service').replace(/^I will\s+/i, '').trim();
+  const words = cleanTitle.split(/\s+/);
   const lines = []; let cur = '';
   for (const w of words) {
-    if ((cur + ' ' + w).trim().length > 19 && cur) { lines.push(cur); cur = w; }
+    if ((cur + ' ' + w).trim().length > 21 && cur) { lines.push(cur); cur = w; }
     else cur = (cur + ' ' + w).trim();
-    if (lines.length === 2) break;
+    if (lines.length === 3) break;
   }
-  if (lines.length < 3 && cur) lines.push(cur);
+  if (lines.length < 3 && cur && lines.join(' ').length + cur.length <= 66) lines.push(cur);
   const titleLines = lines.slice(0, 3);
-  const fontSize = titleLines.some(l => l.length > 17) ? 34 : 40;
-  const tag = (gig.tags && gig.tags[0]) || gig.category || 'Freelance';
-  const uid = `${hue}-${variant}-${Math.abs(cleanTitle.split('').reduce((a,c)=>a+c.charCodeAt(0),0))}`;
-  const shapes = {
-    'Development':'<rect x="405" y="82" width="190" height="132" rx="18" fill="rgba(255,255,255,.96)"/><rect x="405" y="82" width="190" height="34" rx="18" fill="#102a43"/><circle cx="428" cy="99" r="6" fill="#ff6b6b"/><circle cx="448" cy="99" r="6" fill="#f5b942"/><circle cx="468" cy="99" r="6" fill="#22c55e"/><text x="428" y="151" font-family="monospace" font-size="22" font-weight="700" fill="#0f766e">&lt;/&gt;</text><rect x="428" y="168" width="132" height="10" rx="5" fill="#dbeafe"/><rect x="428" y="188" width="92" height="10" rx="5" fill="#fde68a"/>',
-    'Design':'<circle cx="500" cy="150" r="78" fill="rgba(255,255,255,.94)"/><circle cx="470" cy="126" r="34" fill="#f472b6"/><circle cx="526" cy="126" r="34" fill="#60a5fa" opacity=".85"/><circle cx="500" cy="176" r="34" fill="#f5b942" opacity=".9"/><path d="M438 238 L562 238 L500 286 Z" fill="rgba(255,255,255,.9)"/>',
-    'Video & Animation':'<rect x="410" y="86" width="186" height="126" rx="20" fill="rgba(10,20,35,.88)"/><circle cx="503" cy="149" r="38" fill="#f5b942"/><path d="M492 128 L526 149 L492 170 Z" fill="#12211b"/><rect x="430" y="232" width="146" height="10" rx="5" fill="rgba(255,255,255,.65)"/><rect x="430" y="232" width="88" height="10" rx="5" fill="#f5b942"/>',
-    'Writing':'<rect x="430" y="70" width="150" height="190" rx="16" fill="rgba(255,255,255,.96)"/><rect x="456" y="104" width="98" height="13" rx="6" fill="#12211b"/><rect x="456" y="136" width="98" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="158" width="82" height="9" rx="4" fill="#cbd5e1"/><rect x="456" y="180" width="98" height="9" rx="4" fill="#f5b942"/><path d="M470 222l28-28 12 12-28 28-16 4 4-16Z" fill="#0f766e"/>',
-    'Data':'<rect x="408" y="82" width="188" height="150" rx="18" fill="rgba(255,255,255,.95)"/><rect x="438" y="170" width="24" height="38" rx="6" fill="#60a5fa"/><rect x="478" y="142" width="24" height="66" rx="6" fill="#0f766e"/><rect x="518" y="112" width="24" height="96" rx="6" fill="#f5b942"/><path d="M432 164 L490 132 L548 100" stroke="#12211b" stroke-width="7" fill="none" stroke-linecap="round"/>',
-    'Marketing':'<circle cx="500" cy="154" r="82" fill="rgba(255,255,255,.94)"/><path d="M448 176 L548 112 L528 196 L492 176 L472 210 L460 178 Z" fill="#f97316"/><circle cx="548" cy="112" r="13" fill="#0f766e"/><path d="M430 238 Q500 205 570 238" stroke="#f5b942" stroke-width="10" fill="none" stroke-linecap="round"/>'
-  };
-  return `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(gig.title)}">
-    <defs><linearGradient id="g${uid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},68%,34%)"/><stop offset=".55" stop-color="hsl(${(hue+32)%360},62%,22%)"/><stop offset="1" stop-color="hsl(${(hue+70)%360},58%,13%)"/></linearGradient>
-    <pattern id="dots${uid}" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2" fill="rgba(255,255,255,.16)"/></pattern></defs>
-    <rect width="640" height="400" fill="url(#g${uid})"/><rect width="640" height="400" fill="url(#dots${uid})"/>
-    <circle cx="590" cy="28" r="150" fill="hsla(${hue},90%,72%,.30)"/><circle cx="42" cy="382" r="130" fill="hsla(${(hue+65)%360},90%,70%,.24)"/>
-    ${shapes[gig.category] || shapes.Development}
-    <rect x="38" y="34" width="170" height="38" rx="19" fill="rgba(255,255,255,.94)"/><text x="56" y="60" font-family="Inter,system-ui,sans-serif" font-size="16" font-weight="900" fill="#12211b">${icon} ${esc(String(tag).slice(0,15))}</text>
-    ${titleLines.map((line,i)=>`<text x="40" y="${128+i*(fontSize+8)}" font-family="Inter,system-ui,sans-serif" font-size="${fontSize}" font-weight="900" letter-spacing="-1" fill="${i===1?'#f5b942':'#ffffff'}">${esc(line)}</text>`).join('')}
-    <rect x="42" y="${140+titleLines.length*(fontSize+8)}" width="110" height="8" rx="4" fill="#ffffff"/>
-    <text x="42" y="${178+titleLines.length*(fontSize+8)}" font-family="Inter,system-ui,sans-serif" font-size="20" font-weight="750" fill="rgba(255,255,255,.92)">${esc(gig.category || 'Freelance service')}</text>
-    <rect x="40" y="330" width="250" height="44" rx="22" fill="rgba(8,25,19,.74)"/><text x="60" y="359" font-family="Inter,system-ui,sans-serif" font-size="17" font-weight="850" fill="#ffffff">★ Trusted seller · Fast delivery</text>
+  const fontSize = titleLines.some(l => l.length > 18) ? 37 : 43;
+  const lineH = fontSize + 10;
+  const titleY = 164 - (titleLines.length - 1) * lineH / 2;
+  const tag = ((gig.tags && gig.tags[0]) || gig.category || 'Freelance service').toUpperCase();
+  const sellerName = gig.seller && gig.seller.name ? gig.seller.name : '';
+  const price = gig.price ? 'FROM $' + Number(gig.price).toLocaleString() : '';
+  const uid = Math.abs(cleanTitle.split('').reduce((a, c) => a * 31 + c.charCodeAt(0), 7)) + '-' + style;
+  const initial = esc((gig.category || 'W').charAt(0));
+  const deco = style === 1
+    ? `<rect x="430" y="0" width="210" height="340" fill="${t.panel}"/>
+       <circle cx="535" cy="128" r="78" fill="none" stroke="${t.accent}" stroke-width="1.5" opacity=".55"/>
+       <circle cx="535" cy="128" r="52" fill="none" stroke="${t.accent}" stroke-width="1" opacity=".35"/>
+       <text x="535" y="152" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="72" fill="${t.ink}" opacity=".92">${initial}</text>
+       <rect x="478" y="238" width="114" height="2" fill="${t.accent}"/>`
+    : style === 2
+    ? `<circle cx="560" cy="60" r="170" fill="${t.panel}"/>
+       <circle cx="560" cy="60" r="118" fill="none" stroke="${t.accent}" stroke-width="1.5" opacity=".5"/>
+       <circle cx="560" cy="60" r="72" fill="none" stroke="${t.accent}" stroke-width="1" opacity=".3"/>
+       <text x="560" y="86" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="64" fill="${t.ink}" opacity=".92">${initial}</text>
+       ${[0,1,2,3].map(i => `<rect x="${452 + i * 34}" y="272" width="22" height="${26 + i * 16}" fill="${t.accent}" opacity="${0.35 + i * 0.18}"/>`).join('')}`
+    : `<circle cx="545" cy="160" r="138" fill="${t.panel}"/>
+       <circle cx="545" cy="160" r="96" fill="none" stroke="${t.accent}" stroke-width="1.5" opacity=".55"/>
+       <circle cx="545" cy="160" r="58" fill="none" stroke="${t.accent}" stroke-width="1" opacity=".32"/>
+       <text x="545" y="186" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="76" fill="${t.ink}" opacity=".94">${initial}</text>
+       <rect x="492" y="262" width="106" height="2" fill="${t.accent}"/>
+       <text x="545" y="290" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="700" letter-spacing="3" fill="${t.sub}">${esc(tag.slice(0, 18))}</text>`;
+  return `<svg viewBox="0 0 640 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(gig.title || 'Gig cover')}" preserveAspectRatio="xMidYMid slice">
+    <defs><linearGradient id="cg${uid}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${t.bg}"/><stop offset="1" stop-color="${t.panel}"/></linearGradient></defs>
+    <rect width="640" height="340" fill="url(#cg${uid})"/>
+    ${deco}
+    <rect x="44" y="42" width="34" height="3" fill="${t.accent}"/>
+    <text x="44" y="76" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800" letter-spacing="3.5" fill="${t.accent}">${esc(String(gig.category || 'FREELANCE').toUpperCase())}</text>
+    ${titleLines.map((line, i) => `<text x="44" y="${titleY + i * lineH}" font-family="Georgia,'Times New Roman',serif" font-size="${fontSize}" font-weight="600" letter-spacing="-.5" fill="${t.ink}">${esc(line)}</text>`).join('')}
+    <rect x="44" y="${titleY + titleLines.length * lineH - 18}" width="56" height="3" fill="${t.accent}"/>
+    <text x="44" y="300" font-family="Inter,system-ui,sans-serif" font-size="15" font-weight="600" fill="${t.sub}">${esc(sellerName ? 'by ' + sellerName : 'WorkNest freelancer')}</text>
+    ${price ? `<text x="44" y="324" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800" letter-spacing="2" fill="${t.accent}">${esc(price)}</text>` : ''}
   </svg>`;
 }
 function portfolioSVG(item, i) {
@@ -228,13 +285,13 @@ function gigCard(g) {
         ${g.seller && g.seller.sellerLevel ? `<span class="level">${esc(g.seller.sellerLevel)}</span>` : ''}</div>
       <a class="gigTitle" href="#/gig/${g.id}">${esc(g.title)}</a>
       <div>${stars(g.rating, g.reviewCount)} <span class="meta" style="display:inline">· ${g.orders || 0} orders · ${g.queue||1} in queue</span></div>
-      <div class="tags">${(g.tags || []).slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')}</div>
+      <div class="tags">${g.isDemo ? '<span class="demoChip">Demo listing</span>' : ''}${(g.tags || []).slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')}</div>
       <div class="gigFoot"><div><small>Starting at</small><span class="price">${money(g.price)}</span></div>
         <a class="btn small ghost" href="#/gig/${g.id}">View gig</a></div>
     </div></article>`;
 }
 function sellerCard(s) {
-  return `<article class="sellerCard">${s.online?'<span class="onlineBadge">● Online</span>':''}${avatar(s)}
+  return `<article class="sellerCard">${s.online?'<span class="onlineBadge">● Online</span>':''}${s.isDemo ? demoBadge('Demo profile') : ''}${avatar(s)}
     <h3><a href="#/seller/${s.id}">${esc(s.name)}</a></h3>
     <div>${s.sellerLevel ? `<span class="level">${esc(s.sellerLevel)}</span>` : ''}</div>
     <p><b style="color:var(--ink)">${esc(s.headline || 'Freelancer')}</b><br>${esc((s.bio || '').slice(0, 110))}${(s.bio || '').length > 110 ? '…' : ''}</p>
@@ -376,7 +433,7 @@ function renderHome(home) {
         <div class="progress"><i style="width:75%"></i></div></div>
       </div>
       <div class="stageCard stageFloat floatB" data-parallax="-0.05">
-        <span class="floatIco gold">${icon('wallet')}</span><div><b>Payment released</b><small>On buyer approval</small></div>
+        <span class="floatIco gold">${icon('wallet')}</span><div><b>Milestone approved</b><small>Tracked on buyer approval</small></div>
       </div>
       <div class="stageCard stageFloat floatC" data-parallax="0.09">
         <span class="floatIco">${icon('shield')}</span><div><b>Verified seller</b><small>Level, rating & reviews</small></div>
@@ -386,6 +443,7 @@ function renderHome(home) {
   <div class="marquee" aria-hidden="true"><div class="marqueeTrack">${[...marqueeItems, ...marqueeItems].map(t => `<span>${esc(t)}</span><i></i>`).join('')}</div></div>
   </section>
 
+  ${(home.counts.demoGigs || home.counts.demoSellers) ? `<section class="demoStrip"><div class="wrap"><b>Demo marketplace:</b> sample sellers, gigs and reviews are labelled “Demo” so you can explore the full workflow. Real accounts you create are never labelled demo.</div></section>` : ''}
   <section class="section servicesSection corpSection"><div class="wrap">
     <div class="headRow"><div><p class="eyebrow">01 — Services</p><h2>Expertise for every stage<br>of your business</h2>
     <p class="sectionSub">Eight professional categories with clear packages, delivery timelines and seller accountability built in.</p></div>
@@ -404,7 +462,7 @@ function renderHome(home) {
       <article class="stepCard"><b>01</b><span class="stepIco">${icon('search')}</span><h3>Find the right gig</h3><p>Compare packages, ratings, delivery time, queue and seller level before you commit.</p></article>
       <article class="stepCard"><b>02</b><span class="stepIco">${icon('file')}</span><h3>Send a structured proposal</h3><p>Share goals, requirements and references. Pricing is fixed by the package — no surprises.</p></article>
       <article class="stepCard"><b>03</b><span class="stepIco">${icon('layers')}</span><h3>Track every milestone</h3><p>Accepted proposals become contracts with due dates, submissions and revision rounds.</p></article>
-      <article class="stepCard"><b>04</b><span class="stepIco">${icon('check')}</span><h3>Approve & review</h3><p>Release payment only when work meets the brief, then leave a verified review.</p></article>
+      <article class="stepCard"><b>04</b><span class="stepIco">${icon('check')}</span><h3>Approve & review</h3><p>Approve only when work meets the brief, then leave a verified review.</p></article>
     </div>
     <div class="whyStrip corpWhy"><div><strong>For buyers</strong><span>Transparent pricing, visible progress, accountable delivery.</span></div>
     <div><strong>For sellers</strong><span>Professional gig studio with photo and video uploads, custom offers, analytics and reputation that compounds.</span></div>
@@ -422,7 +480,7 @@ function renderHome(home) {
     <p class="sectionSub">The controls businesses expect, without enterprise complexity.</p></div></div>
     <div class="featureGrid">
       ${[['shield','Secure contracts','Every order becomes a contract with parties, amount, package and delivery date on record.'],
-         ['layers','Milestone control','Split work into funded stages. Approve, request revisions, or release — step by step.'],
+         ['layers','Milestone control','Split work into tracked stages. Approve or request revisions — step by step.'],
          ['users','Buyer & seller modes','One account, switch between buying and selling. Permissions enforced on the server.'],
          ['chart','Seller analytics','Views, orders, conversion and revenue per gig, so sellers improve what matters.'],
          ['message','Chat with attachments','Messages and files stay attached to the work, with contact-sharing blocked for safety.'],
@@ -449,7 +507,7 @@ function renderHome(home) {
     <p class="sectionSub">Straight answers on pricing, milestones and getting started.</p></div>
     <div>
       ${[['How does pricing work?','Each gig has Basic, Standard and Premium packages set by the seller, plus optional extras. The server enforces package pricing, so the price you see is the price in the contract.'],
-         ['When does the seller get paid?','Work is split into milestones. Payment releases when the buyer approves submitted work — or requests a revision with clear notes first.'],
+         ['When does the seller get paid?','Work is split into milestones and approval is tracked in WorkNest. Real payments are not connected yet — no money moves through the platform until a payment merchant account is added, so agree payment terms with the other party before starting.'],
          ['Can I post a brief instead of ordering a gig?','Yes. Buyers post requests and sellers reply with custom offers. Accepting an offer creates a contract automatically.'],
          ['How do sellers publish a gig?','Switch to seller mode and use the gig studio: thumbnail, gallery and video uploads, live preview, quality checklist, packages, extras and FAQs in four steps.']]
         .map(([q,a]) => `<details class="faq corpFaq"><summary>${q}</summary><p>${a}</p></details>`).join('')}
@@ -624,6 +682,7 @@ async function viewSellers(params) {
 /* ---------- gig detail ---------- */
 async function viewGig(id) {
   const { gig, reviews, related } = await api('/api/gigs/' + id);
+  setPageMeta(gig.title + ' — WorkNest', String(gig.description || '').slice(0, 155));
   try {
     const recent = JSON.parse(localStorage.getItem('wn_recent') || '[]').filter(r => r.id !== gig.id);
     recent.unshift({ id: gig.id, title: gig.title, category: gig.category, price: gig.price, hue: gig.hue, coverStyle: gig.coverStyle, tags: gig.tags });
@@ -633,6 +692,7 @@ async function viewGig(id) {
   let galleryVariant = 0;
   const saved = savedIds.has(gig.id);
   app.innerHTML = `<section class="section"><div class="wrap">
+    ${gig.isDemo ? '<div class="note" style="margin-bottom:16px"><b>Demo listing.</b> This sample gig and seller are shown to demonstrate WorkNest. Orders on demo gigs do not reach a real freelancer.</div>' : ''}
     <p class="meta" style="margin-bottom:14px"><a href="#/gigs">Gigs</a> / <a href="#/gigs?category=${encodeURIComponent(gig.category)}">${esc(gig.category)}</a> / ${esc(gig.title)}</p>
     <div class="detailGrid">
       <div>
@@ -733,7 +793,7 @@ async function viewGig(id) {
             <textarea id="oMsg" placeholder="Goals, references, deadline, anything the seller should know…" required></textarea>
             <div id="orderError"></div>
             <button class="btn block" type="submit" style="margin-top:18px">${user ? 'Send order request' : 'Sign in to order'}</button>
-            <p class="hint">The seller accepts or declines. On accept, a contract with milestones is created automatically.</p>
+            <p class="hint">The seller accepts or declines. On accept, a contract with milestones is created automatically.</p>${paymentsNote}
           </form>`}`;
     document.querySelectorAll('[data-pkg]').forEach(b => b.onclick = () => { pkgIndex = Number(b.dataset.pkg); renderOrder(); });
     const form = $('#orderForm');
@@ -776,8 +836,10 @@ async function viewGig(id) {
 /* ---------- seller profile ---------- */
 async function viewSeller(id) {
   const { seller, gigs, reviews } = await api('/api/sellers/' + id);
+  setPageMeta(seller.name + ' — ' + (seller.headline || 'Freelancer') + ' — WorkNest', String(seller.bio || '').slice(0, 155));
   app.innerHTML = `<section class="section"><div class="wrap">
     <div class="profileCover">${seller.coverUrl ? `<img class="coverImg" src="${esc(seller.coverUrl)}" alt="${esc(seller.name)} cover">` : '<div class="profileCoverPlain"></div>'}</div>
+    ${seller.isDemo ? '<div class="note" style="margin:16px 0"><b>Demo profile.</b> This sample seller is shown to demonstrate WorkNest and does not receive real orders.</div>' : ''}
     <div class="profileHead">${avatar(seller, 'lg')}
       <div class="who"><h2>${esc(seller.name)} ${seller.sellerLevel ? `<span class="level">${esc(seller.sellerLevel)}</span>` : ''}</h2>
       <p class="lead" style="font-size:17px;margin:4px 0">${esc(seller.headline || 'Freelancer')}</p>
@@ -864,12 +926,12 @@ function viewHow() {
         <ol><li>Add a profile photo, cover, introduction video, skills and portfolio.</li>
         <li>Publish gigs with a thumbnail, gallery, video and three priced packages.</li>
         <li>Receive order requests — accept or decline from your dashboard.</li>
-        <li>Submit milestone work, handle revisions, get paid on approval.</li>
+        <li>Submit milestone work and handle revisions on approval.</li>
         <li>Track earnings, orders and reviews in your seller dashboard.</li></ol>
         <a class="btn accent" href="#/register">Become a Seller</a></div>
     </div>
     <div class="panel"><h3>Milestones</h3>
-      <p>Every contract is split into milestones with amounts and due dates. The seller submits work, the buyer approves (releasing payment) or requests a revision with notes. Progress is visible to both sides at all times.</p></div>
+      <p>Every contract is split into milestones with amounts and due dates. The seller submits work, the buyer approves or requests a revision with notes. Progress is visible to both sides at all times.</p>${paymentsNote}</div>
   </div></section>`;
 }
 
@@ -880,16 +942,40 @@ function viewLogin() {
     <p class="eyebrow">Welcome back</p><h2>Sign in to WorkNest</h2>
     <div class="panel"><form id="loginForm">
       <label>Email</label><input type="email" id="lEmail" required placeholder="you@example.com">
-      <label>Password</label><input type="password" id="lPass" required placeholder="Your password">
+      <label>Password</label><input type="password" id="lPass" required placeholder="Your password" autocomplete="current-password">
+      ${honeypotField}<div id="captchaBox" style="margin-top:14px"></div>
       <div id="authError"></div>
       <button class="btn block" type="submit" style="margin-top:20px">Sign in</button>
       <p class="hint" style="text-align:right;margin-top:10px"><a href="#/forgot-password" style="color:var(--brand2);font-weight:700">Forgot password?</a></p>
       <p class="hint" style="text-align:center;margin-top:16px">New to WorkNest? <a href="#/register" style="color:var(--brand2);font-weight:800">Create an account</a></p>
     </form></div></div></section>`;
+  mountCaptcha();
   $('#loginForm').addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#lEmail').value.trim(), password: $('#lPass').value } });
+      const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#lEmail').value.trim(), password: $('#lPass').value, ...captchaPayload() } });
+      if (d.mfaRequired) { viewMfaStep(d); return; }
+      setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
+      toast(`Welcome back, ${d.user.name.split(' ')[0]}!`);
+      location.hash = d.user.role === 'admin' ? '#/admin' : '#/dashboard';
+    } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+  });
+}
+function viewMfaStep(mfa) {
+  app.innerHTML = `<section class="section"><div class="wrap authWrap">
+    <p class="eyebrow">Two-factor authentication</p><h2>Enter your code</h2>
+    <p class="lead" style="font-size:16px">Open your authenticator app and enter the 6-digit code for WorkNest.</p>
+    <div class="panel"><form id="mfaForm">
+      <label>6-digit code</label><input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="123456">
+      <div id="authError"></div>
+      <button class="btn block" type="submit" style="margin-top:20px">Verify and sign in</button>
+      <p class="hint" style="text-align:center;margin-top:16px"><a href="#/login" style="color:var(--brand2);font-weight:700">Back to sign in</a></p>
+    </form></div></div></section>`;
+  $('#mfaForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const d = await api('/api/auth/mfa/verify', { method: 'POST', token: mfa.token,
+        body: { factorId: mfa.factorId, challengeId: mfa.challengeId, code: $('#mfaCode').value.trim() } });
       setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
       toast(`Welcome back, ${d.user.name.split(' ')[0]}!`);
       location.hash = d.user.role === 'admin' ? '#/admin' : '#/dashboard';
@@ -902,14 +988,16 @@ function viewForgot() {
     <p class="lead" style="font-size:16px">Enter the email you registered with and we will send a reset link.</p>
     <div class="panel"><form id="forgotForm">
       <label>Email</label><input type="email" id="fEmail" required placeholder="you@example.com">
+      ${honeypotField}<div id="captchaBox" style="margin-top:14px"></div>
       <div id="authError"></div>
       <button class="btn block" type="submit" style="margin-top:20px">Send reset link</button>
       <p class="hint" style="text-align:center;margin-top:16px"><a href="#/login" style="color:var(--brand2);font-weight:700">Back to sign in</a></p>
     </form></div></div></section>`;
+  mountCaptcha();
   $('#forgotForm').addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      const d = await api('/api/auth/forgot-password', { method: 'POST', body: { email: $('#fEmail').value.trim() } });
+      const d = await api('/api/auth/forgot-password', { method: 'POST', body: { email: $('#fEmail').value.trim(), ...captchaPayload() } });
       $('#authError').innerHTML = `<div class="note">${esc(d.message)}</div>`;
       if (d.devResetToken) location.hash = '#/reset-password?token=' + d.devResetToken;
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -962,11 +1050,14 @@ function viewRegister() {
           <label>Skills (comma separated)</label><input id="rSkills" placeholder="React, Node.js, Figma">
         </div>
         <label>About you</label><textarea id="rBio" placeholder="A short introduction buyers or sellers will see on your profile."></textarea>
+        <label class="checkPill" style="margin-top:14px"><input type="checkbox" id="rTerms" required> I agree to the <a href="/terms.html" target="_blank" rel="noopener">Terms</a>, <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a></label>
+        ${honeypotField}<div id="captchaBox" style="margin-top:14px"></div>
         <div id="authError"></div>
         <button class="btn block" type="submit" style="margin-top:20px" id="regBtn">Create Buyer account</button>
         <p class="hint" style="text-align:center;margin-top:16px">Already have an account? <a href="#/login" style="color:var(--brand2);font-weight:800">Sign in</a></p>
       </form>
     </div></div></section>`;
+  mountCaptcha();
   document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => {
     role = b.dataset.role;
     document.querySelectorAll('[data-role]').forEach(x => x.classList.toggle('active', x === b));
@@ -981,6 +1072,7 @@ function viewRegister() {
         role, location: $('#rLoc').value.trim(), bio: $('#rBio').value.trim(),
         headline: role === 'seller' ? $('#rHeadline').value.trim() : '',
         skills: role === 'seller' ? $('#rSkills').value.split(',').map(s => s.trim()).filter(Boolean) : [],
+        ...captchaPayload(),
       } });
       if (d.needsEmailConfirmation) { toast(d.message || 'Please confirm your email, then sign in.'); location.hash = '#/login'; return; }
       setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
@@ -1186,7 +1278,7 @@ async function viewEarnings() {
   const [dash, contracts] = await Promise.all([api('/api/dashboard'), api('/api/contracts')]);
   const s = dash.stats;
   const max = Math.max(1, ...dash.earningsByMonth.map(m => m.amount));
-  dashShell('earnings', 'Earnings', 'Released milestone payments, pending contract value and monthly history.', `
+  dashShell('earnings', 'Earnings', 'Released milestone value, pending contract value and monthly history.', `${paymentsNote}
     <div class="statGrid">
       <div class="statCard"><span>Total released</span><b>${money(s.released)}</b><small>approved by buyers</small></div>
       <div class="statCard"><span>Pending in contracts</span><b>${money(s.pending)}</b><small>not yet released</small></div>
@@ -1397,9 +1489,9 @@ function bindMilestoneActions(c) {
     inlineForm(b.dataset.msRevision, 'What needs to change?', 'Describe the changes clearly so the seller can fix them in one round.',
       async note => { await api(`/api/milestones/${b.dataset.msRevision}/revision`, { method: 'POST', body: { note } }); toast('Revision requested.'); }));
   document.querySelectorAll('[data-ms-approve]').forEach(b => b.onclick = async () => {
-    if (!confirm('Approve this milestone and release payment to the seller?')) return;
+    if (!confirm('Approve this milestone? The amount will be marked released in WorkNest tracking. No real payment moves through the platform yet.')) return;
     try { await api(`/api/milestones/${b.dataset.msApprove}/approve`, { method: 'POST', body: {} });
-      toast('Milestone approved — payment released.'); router(); }
+      toast('Milestone approved — value marked released (tracking only).'); router(); }
     catch (err) { toast(err.message); }
   });
   document.querySelectorAll('[data-ms-delete]').forEach(b => b.onclick = async () => {
@@ -1488,6 +1580,11 @@ async function viewProfile() {
         <button class="btn" type="submit" style="margin-top:20px">Save profile</button>
       </form>
     </div>
+    <div class="panel"><h3>Notifications</h3>
+      <label class="checkPill"><input type="checkbox" id="pEmailNotif" ${me.emailNotifications !== false ? 'checked' : ''}> Email me about orders, messages, milestones and reviews</label>
+      <p class="hint">In-app notifications always stay on. Email delivery needs the platform email service to be configured.</p>
+    </div>
+    <div class="panel"><h3>Two-factor authentication</h3><div id="mfaPanel"><p class="hint">Checking status…</p></div></div>
     <div class="panel"><h3>Change password</h3>
       <form id="passwordForm">
         <div class="formRow"><div><label>Current password</label><input type="password" id="pwCurrent" autocomplete="current-password" required></div>
@@ -1501,6 +1598,7 @@ async function viewProfile() {
     const body = { name: $('#pName').value.trim(), location: $('#pLoc').value.trim(),
       headline: $('#pHeadline').value.trim(), bio: $('#pBio').value.trim() };
     body.avatarUrl = avatarUrl; body.coverUrl = coverUrl;
+    body.emailNotifications = !!($('#pEmailNotif') && $('#pEmailNotif').checked);
     if (me.role === 'seller') {
       body.videoUrl = videoUrl;
       body.online = !!($('#pOnline') && $('#pOnline').checked);
@@ -1560,6 +1658,7 @@ async function viewProfile() {
   renderPortfolio();
   const addPf = $('#addPortfolio');
   if (addPf) addPf.onclick = () => { if (portfolioItems.length >= 12) return toast('Maximum 12 portfolio items.'); portfolioItems.push({ title: '', category: 'Development', imageUrl: '', description: '' }); renderPortfolio(); };
+  bindMfaPanel();
   const pwForm = $('#passwordForm');
   if (pwForm) pwForm.addEventListener('submit', async e => {
     e.preventDefault();
@@ -1568,6 +1667,50 @@ async function viewProfile() {
       pwForm.reset(); toast('Password updated.');
     } catch (err) { $('#passwordError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
   });
+}
+
+async function bindMfaPanel() {
+  const box = document.getElementById('mfaPanel');
+  if (!box) return;
+  try {
+    const d = await api('/api/auth/mfa');
+    if (!d.available) { box.innerHTML = `<p class="hint">${esc(d.reason || 'Two-factor authentication is not available for this account.')}</p>`; return; }
+    if (d.enabled) {
+      const f = d.factors.find(x => x.status === 'verified');
+      box.innerHTML = `<p><b>On.</b> A 6-digit authenticator code is required after your password.</p>
+        <button class="btn small danger" id="mfaOff" style="margin-top:12px">Turn off two-factor</button><div id="mfaError"></div>`;
+      $('#mfaOff').onclick = async () => {
+        if (!confirm('Turn off two-factor authentication for your account?')) return;
+        try { await api('/api/auth/mfa/' + f.id, { method: 'DELETE' }); toast('Two-factor turned off.'); bindMfaPanel(); }
+        catch (err) { $('#mfaError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+      };
+      return;
+    }
+    box.innerHTML = `<p class="hint">Protect your account with an authenticator app (Google Authenticator, Microsoft Authenticator, Authy).</p>
+      <button class="btn small" id="mfaOn" style="margin-top:10px">Set up two-factor</button><div id="mfaSetup"></div>`;
+    $('#mfaOn').onclick = async () => {
+      try {
+        const en = await api('/api/auth/mfa/enroll', { method: 'POST', body: {} });
+        $('#mfaSetup').innerHTML = `<div class="note" style="margin-top:14px">
+          <b>1.</b> In your authenticator app choose “Enter a setup key”, account name <b>WorkNest</b>, and paste this key:<br>
+          <code style="word-break:break-all;font-size:15px">${esc(en.secret || '')}</code><br>
+          <b>2.</b> Enter the 6-digit code the app shows:</div>
+          <form id="mfaEnrollForm"><label>6-digit code</label>
+          <input id="mfaEnrollCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="123456">
+          <div id="mfaError"></div>
+          <button class="btn small" type="submit" style="margin-top:14px">Verify and turn on</button></form>`;
+        $('#mfaEnrollForm').addEventListener('submit', async e => {
+          e.preventDefault();
+          try {
+            const v = await api('/api/auth/mfa/verify', { method: 'POST', body: { factorId: en.factorId, code: $('#mfaEnrollCode').value.trim() } });
+            if (v.token) setSession(v.token, v.user, v.refreshToken || '');
+            toast('Two-factor authentication is on.');
+            bindMfaPanel();
+          } catch (err) { $('#mfaError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+        });
+      } catch (err) { $('#mfaSetup').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+    };
+  } catch { box.innerHTML = '<p class="hint">Two-factor status could not be loaded.</p>'; }
 }
 
 /* ---------- gig create / edit studio (premium multi-step) ---------- */
@@ -1964,7 +2107,23 @@ async function viewAdmin(tab = 'overview') {
       <div class="statCard"><span>Reviews</span><b>${stats.reviews}</b></div>
       <div class="statCard"><span>Open reports</span><b>${stats.openReports || 0}</b><small>gigs reported by users</small></div>
       <div class="statCard"><span>Database</span><b style="font-size:21px">${esc(stats.dbMode)}</b><small>${stats.dbMode === 'postgres' ? 'permanent storage' : 'demo memory — set DATABASE_URL for permanence'}</small></div>
-    </div>`;
+      <div class="statCard"><span>Demo data</span><b>${stats.demoUsers || 0} users</b><small>${stats.demoGigs || 0} demo gigs, labelled in the marketplace</small></div>
+      <div class="statCard"><span>Upload storage</span><b style="font-size:19px">${esc(stats.storageMode || 'postgres')}</b><small>${stats.storageMode === 'supabase-storage' ? 'Supabase Storage bucket' : 'set SUPABASE_SERVICE_ROLE_KEY to use Supabase Storage'}</small></div>
+      <div class="statCard"><span>Email</span><b style="font-size:19px">${esc(stats.emailMode || 'off')}</b><small>${stats.emailMode === 'resend' ? 'Resend notifications on' : 'set RESEND_API_KEY + EMAIL_FROM to enable'}</small></div>
+      <div class="statCard"><span>Captcha</span><b style="font-size:17px">${esc(stats.captchaMode || '')}</b><small>auth form protection</small></div>
+      <div class="statCard"><span>Payments</span><b style="font-size:19px">tracking-only</b><small>merchant account required for real payments</small></div>
+    </div>
+    ${(stats.demoUsers || stats.demoGigs) ? `<div class="panel"><h3>Remove demo data</h3>
+      <p>Deletes sample sellers, buyers, gigs, reviews and requests. Real accounts and their data are kept. This cannot be undone, and the marketplace will look empty until real sellers publish gigs.</p>
+      <button class="btn danger" id="purgeDemo" style="margin-top:14px">Remove all demo data</button><div id="purgeError"></div></div>` : ''}`;
+    const purgeBtn = $('#purgeDemo');
+    if (purgeBtn) purgeBtn.onclick = async () => {
+      const typed = prompt('Type PURGE DEMO to permanently remove all demo data.');
+      if (typed !== 'PURGE DEMO') return;
+      try { const r = await api('/api/admin/purge-demo', { method: 'POST', body: { confirm: typed } });
+        toast('Demo data removed.'); viewAdmin('overview'); }
+      catch (err) { $('#purgeError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
+    };
   } else if (tab === 'users') {
     const { users } = await api('/api/admin/users');
     box.innerHTML = `<div class="tableWrap"><table class="data">
@@ -2035,11 +2194,23 @@ async function viewAdmin(tab = 'overview') {
 }
 
 /* ---------- router ---------- */
+const ROUTE_TITLES = { '': 'WorkNest — Hire Freelancers, Publish Gigs, Get Work Done',
+  gigs: 'Find Freelance Services — WorkNest', sellers: 'Freelancers — WorkNest',
+  requests: 'Buyer Requests — WorkNest', how: 'How WorkNest Works',
+  login: 'Sign In — WorkNest', register: 'Join WorkNest — Buyer or Seller Account',
+  dashboard: 'Dashboard — WorkNest', orders: 'Orders — WorkNest', earnings: 'Earnings — WorkNest',
+  profile: 'My Profile — WorkNest', admin: 'Admin — WorkNest' };
+function setPageMeta(title, description) {
+  document.title = title;
+  const meta = document.querySelector('meta[name="description"]');
+  if (meta && description) meta.setAttribute('content', description);
+}
 async function router() {
   const hash = location.hash || '#/';
   const [pathPart, queryPart] = hash.slice(1).split('?');
   const params = new URLSearchParams(queryPart || '');
   const seg = pathPart.split('/').filter(Boolean);
+  setPageMeta(ROUTE_TITLES[seg[0] || ''] || 'WorkNest — Freelancing Marketplace');
   window.scrollTo({ top: 0 });
   try {
     if (seg.length === 0) return await viewHome();

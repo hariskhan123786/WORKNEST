@@ -121,3 +121,37 @@ admin: `GET /api/admin/stats|users|gigs|proposals|contracts`,
 - Demo seed sellers/gigs/reviews are sample marketplace content.
 - Payments are modelled as milestone release states; connect a payment
   provider (e.g. Stripe) before handling real money.
+
+## Demo data, storage, email, captcha, 2FA, payments
+
+- **Demo data:** sample sellers/gigs/reviews/requests are labelled **Demo**
+  in the marketplace. Admin → Overview → *Remove all demo data* deletes
+  them (real accounts are kept). Set `SEED_DEMO_DATA=false` so a fresh
+  database never re-seeds demo content.
+- **Supabase Storage uploads:** set `SUPABASE_SERVICE_ROLE_KEY`
+  (Supabase → Settings → API → service_role key) in the server
+  environment only — never in chat or Git. The API creates the private
+  `worknest-media` bucket (override with `SUPABASE_STORAGE_BUCKET`),
+  uploads new files there, and serves them via short-lived signed URLs
+  from `/api/media/:id`. Without the key, uploads fall back to Postgres.
+  `/api/health` reports `storageMode`.
+- **Email notifications (Resend):** set `RESEND_API_KEY` and
+  `EMAIL_FROM` (a sender on a Resend-verified domain). Order, message,
+  milestone and review notifications then also email the user; users can
+  opt out in Profile → Notifications. Without these, only in-app
+  notifications are sent (`emailMode: "off"` in `/api/health`).
+- **Captcha:** set `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`
+  (Cloudflare Turnstile) to show a captcha on sign-in, register and
+  forgot-password. A honeypot field and rate limits protect those forms
+  either way.
+- **Two-factor authentication:** users enable TOTP 2FA in
+  Profile → Two-factor authentication (Supabase Auth). After enrolment,
+  sign-in requires the 6-digit authenticator code, and password-only
+  (aal1) sessions cannot access the API.
+- **Payments:** tracking-only. Milestone amounts/approvals are recorded,
+  but no real money moves until a Stripe / JazzCash / Easypaisa merchant
+  account is connected. This is stated in the UI and in
+  `/refund.html`.
+- **SEO/legal:** canonical + Open Graph/Twitter meta, JSON-LD,
+  `/robots.txt`, `/sitemap.xml`, `/og-image.svg`, and legal pages
+  `/terms.html`, `/privacy.html`, `/refund.html`.

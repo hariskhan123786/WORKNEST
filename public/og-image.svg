@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" role="img" aria-label="WorkNest freelancing marketplace">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b3d2e"/><stop offset="1" stop-color="#0d2137"/></linearGradient></defs>
+<rect width="1200" height="630" fill="url(#g)"/>
+<circle cx="1010" cy="180" r="230" fill="rgba(255,255,255,.06)"/>
+<circle cx="1010" cy="180" r="150" fill="none" stroke="#e8b44a" stroke-width="2" opacity=".55"/>
+<circle cx="1010" cy="180" r="92" fill="none" stroke="#e8b44a" stroke-width="1.5" opacity=".32"/>
+<text x="1010" y="222" text-anchor="middle" font-family="Georgia,serif" font-size="110" fill="#f4f7fb">W</text>
+<rect x="90" y="120" width="54" height="4" fill="#e8b44a"/>
+<text x="90" y="175" font-family="Inter,system-ui,sans-serif" font-size="24" font-weight="800" letter-spacing="5" fill="#e8b44a">WORKNEST MARKETPLACE</text>
+<text x="90" y="275" font-family="Georgia,serif" font-size="74" font-weight="600" fill="#ffffff">Hire freelancers.</text>
+<text x="90" y="365" font-family="Georgia,serif" font-size="74" font-weight="600" fill="#ffffff">Publish gigs.</text>
+<text x="90" y="455" font-family="Georgia,serif" font-size="74" font-weight="600" fill="#e8b44a">Get work done.</text>
+<text x="90" y="535" font-family="Inter,system-ui,sans-serif" font-size="26" fill="rgba(233,242,236,.82)">Gigs · Proposals · Contracts · Milestones · Reviews</text>
+</svg>

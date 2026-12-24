@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://worknest-freelance-marketplace.vercel.app/sitemap.xml

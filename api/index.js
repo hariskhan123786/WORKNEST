@@ -9,7 +9,7 @@ const path = require('path');
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"});next();});
+app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: https://*.supabase.co; connect-src 'self' https://challenges.cloudflare.com https://*.supabase.co; frame-src https://challenges.cloudflare.com; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"});next();});
 app.use('/api/uploads', express.json({ limit: '11mb' }));
 app.use(express.json({ limit: '256kb' }));
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
@@ -61,7 +61,7 @@ function seed() {
       id: id(), name, email, role, status: 'active', headline: '', bio: '', skills: [],
       languages: ['English', 'Urdu'], location: '', responseTime: 'within a day',
       sellerLevel: role === 'seller' ? 'New Seller' : '', portfolio: [], online: role === 'seller', lastActiveAt: now(), completionRate: role === 'seller' ? 98 : 0, onTimeRate: role === 'seller' ? 97 : 0, repeatClients: role === 'seller' ? 12 : 0,
-      avatarHue: Math.floor(Math.random() * 360),
+      avatarHue: Math.floor(Math.random() * 360), isDemo: true,
       password: hashPassword(crypto.randomBytes(24).toString('hex')),
       createdAt: new Date(Date.now() - Math.floor(Math.random() * 400 + 60) * 864e5).toISOString(),
     }, extra);
@@ -100,7 +100,7 @@ function seed() {
     ['I will build a 30-day social media marketing plan for your brand', 'Marketing', 130, 250, 450, sellers[4], ['Social Media', 'Marketing Plan'], 'A complete 30-day content and growth plan: content pillars, a posting calendar, captions and hashtag strategy tailored to your audience.\n\nDelivered as an organised document your team can execute immediately.'],
   ];
   gigSeed.forEach(([title, category, b, s, p, owner, tags, description], i) => {
-    db.gigs.push({ id: id(), title, category, description, tags, ownerId: owner.id,
+    db.gigs.push({ id: id(), title, category, description, tags, ownerId: owner.id, isDemo: true,
       packages: pkgs(b, s, p, F), price: b, status: 'approved',
       requirements: 'Please share your goals, any reference links, brand assets (logo/colours) and your deadline.',
       extras:[{id:'extra-fast',title:'Extra-fast delivery',description:'Priority queue and delivery 40% faster',price:Math.max(20,Math.round(b*.25)),extraDays:-1},{id:'extra-source',title:'Source files + handover',description:'Organised source files, notes and a handover call',price:Math.max(15,Math.round(b*.18)),extraDays:0},{id:'extra-support',title:'30 days priority support',description:'Fast fixes and guidance after delivery',price:Math.max(25,Math.round(b*.3)),extraDays:0}],
@@ -119,10 +119,10 @@ function seed() {
     [sellers[5], 5, 'Edits are fast, captions perfect, and views doubled on our channel.'],
   ];
   [['Need a landing page for a new SaaS product','Development',450,7,buyers[0]],['Logo refresh and social media kit for cafe','Design',180,5,buyers[1]],['SEO articles for a fintech blog','Writing',240,10,buyers[2]]].forEach(([title,category,budget,days,buyer],i)=>{
-    db.requests.push({id:id(),buyerId:buyer.id,title,category,description:'Looking for an experienced freelancer. Please share relevant samples, your process and earliest start date.',budget,deliveryDays:days,status:'open',createdAt:new Date(Date.now()-(i+1)*864e5).toISOString()});
+    db.requests.push({id:id(),isDemo:true,buyerId:buyer.id,title,category,description:'Looking for an experienced freelancer. Please share relevant samples, your process and earliest start date.',budget,deliveryDays:days,status:'open',createdAt:new Date(Date.now()-(i+1)*864e5).toISOString()});
   });
   reviewSeed.forEach(([seller, rating, comment], i) => {
-    db.reviews.push({ id: id(), contractId: 'seed-' + i,
+    db.reviews.push({ id: id(), isDemo: true, contractId: 'seed-' + i,
       gigId: (db.gigs.find(g => g.ownerId === seller.id) || {}).id || '',
       buyerId: 'seed-buyer', buyerName: ['Ahmed S.', 'Maria L.', 'TechNest', 'Cafe Aroma', 'ShopHub', 'CloudDesk', 'FitLife'][i],
       sellerId: seller.id, rating, comment,
@@ -212,6 +212,17 @@ async function refreshIfStale() {
   if (!refreshPromise) refreshPromise = loadFromPg().catch(e => console.error('refresh failed', e.message)).finally(() => { refreshPromise = null; });
   await refreshPromise;
 }
+const seedDemoEnabled = () => process.env.SEED_DEMO_DATA !== 'false';
+async function backfillDemoLabels() {
+  const seedIds = new Set(db.users.filter(u => isSeedEmail(u.email)).map(u => u.id));
+  const changed = [];
+  for (const u of db.users) if (seedIds.has(u.id) && !u.isDemo) { u.isDemo = true; changed.push(['users', u]); }
+  for (const g of db.gigs) if (seedIds.has(g.ownerId) && !g.isDemo) { g.isDemo = true; changed.push(['gigs', g]); }
+  for (const r of db.requests) if (seedIds.has(r.buyerId) && !r.isDemo) { r.isDemo = true; changed.push(['requests', r]); }
+  for (const r of db.reviews) if ((String(r.contractId || '').startsWith('seed-') || r.buyerId === 'seed-buyer') && !r.isDemo) { r.isDemo = true; changed.push(['reviews', r]); }
+  for (const [c, r] of changed) await persist(c, r);
+  return changed.length;
+}
 async function backfillMarketplaceFields(){
   let changed=[];
   for(const u of db.users){ let dirty=false;
@@ -241,7 +252,7 @@ function init() {
         await pool.query(`CREATE TABLE IF NOT EXISTS worknest_meta (key TEXT PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now())`);
         await loadFromPg();
         dbMode = 'postgres';
-        if (!db.users.length) {
+        if (!db.users.length && seedDemoEnabled()) {
           const claim = await pool.query(`INSERT INTO worknest_meta (key) VALUES ('seeded') ON CONFLICT (key) DO NOTHING`);
           if (claim.rowCount === 1) {
             seed();
@@ -249,7 +260,7 @@ function init() {
           } else {
             await new Promise(r => setTimeout(r, 2500));
             await loadFromPg();
-            if (!db.users.length) seed();
+            if (!db.users.length && seedDemoEnabled()) seed();
           }
         } else {
           const removed = await dedupeSeedData();
@@ -258,9 +269,10 @@ function init() {
       } catch (e) {
         console.error('Postgres init failed, falling back to memory:', e.message);
         pool = null; dbMode = 'memory-fallback';
-        if (!db.users.length) seed();
+        if (!db.users.length && seedDemoEnabled()) seed();
       }
-    } else if (!db.users.length) seed();
+    } else if (!db.users.length && seedDemoEnabled()) seed();
+    await backfillDemoLabels();
     await backfillMarketplaceFields();
     if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
       const email = process.env.ADMIN_EMAIL.toLowerCase();
@@ -312,7 +324,7 @@ function slimSeller(u) {
   if (!u) return null;
   const st = userStats(), rs = st.reviews[u.id] || [];
   return { id: u.id, name: u.name, headline: u.headline, bio: String(u.bio || '').slice(0, 140), avatarHue: u.avatarHue, avatarUrl: u.avatarUrl || '', coverUrl: u.coverUrl || '',
-    sellerLevel: u.sellerLevel, online: !!u.online, location: u.location,
+    sellerLevel: u.sellerLevel, online: !!u.online, location: u.location, isDemo: !!u.isDemo,
     responseTime: u.responseTime, skills: (u.skills || []).slice(0, 4),
     rating: st.avg(rs), reviewCount: rs.length, activeGigs: st.gigs[u.id] || 0 };
 }
@@ -322,13 +334,40 @@ function gigView(g, fullFlag) {
   const st = userStats(), rs = st.gigReviews[g.id] || [];
   const sellerView = full ? publicUser(seller) : slimSeller(seller);
   const base = full ? { ...g } : (() => { const { description, requirements, extras, faqs, packages, ...rest } = g; return rest; })();
-  return { ...base, deliveryDays: g.packages && g.packages[0] ? g.packages[0].deliveryDays : null, seller: sellerView,
+  return { ...base, isDemo: !!(g.isDemo || (seller && seller.isDemo)), deliveryDays: g.packages && g.packages[0] ? g.packages[0].deliveryDays : null, seller: sellerView,
     rating: rs.length ? st.avg(rs) : (sellerView ? sellerView.rating : 0),
     reviewCount: rs.length || (sellerView ? sellerView.reviewCount || 0 : 0) };
+}
+/* ---------------- email notifications (Resend) ----------------
+   Active only when RESEND_API_KEY and EMAIL_FROM (verified domain) are
+   set in the server environment. Without them, in-app notifications
+   still work and no email is sent. Demo (.local) addresses never email. */
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
+const EMAIL_FROM = process.env.EMAIL_FROM || '';
+const SITE_URL = (process.env.SITE_URL || 'https://worknest-freelance-marketplace.vercel.app').replace(/\/$/, '');
+const emailEnabled = () => !!(RESEND_API_KEY && EMAIL_FROM);
+async function sendEmail(to, subject, text) {
+  if (!emailEnabled() || !to || /\.local$/i.test(to)) return false;
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + RESEND_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, text }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) console.error('Resend email failed', res.status);
+    return res.ok;
+  } catch (e) { console.error('Resend email error', e.message); return false; }
 }
 async function notify(userId, text, link = '') {
   const n = { id: id(), userId, text, link, read: false, createdAt: now() };
   db.notifications.push(n); await persist('notifications', n);
+  const u = byId('users', userId);
+  if (u && !u.isDemo && u.emailNotifications !== false) {
+    void sendEmail(u.email, 'WorkNest: ' + text.slice(0, 90),
+      text + '\n\nOpen WorkNest: ' + SITE_URL + '/' + (link || '#/notifications') +
+      '\n\nYou can turn email notifications off in your WorkNest profile settings.');
+  }
 }
 /* ---------------- Supabase Auth (GoTrue) ----------------
    Enabled when SUPABASE_ANON_KEY is set (SUPABASE_URL optional: derived
@@ -352,6 +391,28 @@ async function supaAuth(pathname, { method = 'POST', body, token } = {}) {
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
 }
+/* ---------------- captcha (Cloudflare Turnstile) ----------------
+   Active when TURNSTILE_SITE_KEY + TURNSTILE_SECRET_KEY are set.
+   A honeypot field + rate limits protect auth forms either way. */
+const TURNSTILE_SITE_KEY = process.env.TURNSTILE_SITE_KEY || '';
+const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || '';
+const captchaEnabled = () => !!(TURNSTILE_SITE_KEY && TURNSTILE_SECRET_KEY);
+async function verifyCaptcha(req) {
+  if (clean(req.body && req.body.website, 100)) return false; // honeypot: bots fill it, humans never see it
+  if (!captchaEnabled()) return true;
+  const token = clean(req.body && req.body.captchaToken, 3000);
+  if (!token) return false;
+  try {
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: TURNSTILE_SECRET_KEY, response: token, remoteip: req.ip }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return !!data.success;
+  } catch { return false; }
+}
+const decodeJwtPayload = t => { try { return JSON.parse(Buffer.from(String(t).split('.')[1], 'base64url').toString()); } catch { return {}; } };
 const supaTokenCache = new Map();
 async function syncSupabaseProfile(supaUser, fallback = {}) {
   const meta = supaUser.user_metadata || {};
@@ -383,6 +444,10 @@ async function userFromSupabaseToken(token) {
   if (hit && Date.now() - hit.at < 60000) return hit.user;
   const { ok, data } = await supaAuth('/user', { method: 'GET', token });
   if (!ok || !data.id) return null;
+  // If the account has a verified TOTP factor, an aal1 (password-only)
+  // session must not access the API until the 2FA code is verified.
+  const hasMfa = (data.factors || []).some(f => f.factor_type === 'totp' && f.status === 'verified');
+  if (hasMfa && decodeJwtPayload(token).aal !== 'aal2') return null;
   const user = await syncSupabaseProfile(data);
   supaTokenCache.set(token, { at: Date.now(), user });
   if (supaTokenCache.size > 500) supaTokenCache.clear();
@@ -430,10 +495,20 @@ app.use('/api', (req, res, next) => {
   return rateLimit(req.path.includes('/messages') ? 60 : 90, 15 * 60 * 1000)(req, res, next);
 });
 /* ---------------- health / discovery ---------------- */
+const storageMode = () => (SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) ? 'supabase-storage' : (pool ? 'postgres' : 'memory');
 app.get('/api/health', (req, res) => res.json({
   ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres', authMode: supabaseAuthOn() ? 'supabase' : 'local',
-  counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length },
+  storageMode: storageMode(), emailMode: emailEnabled() ? 'resend' : 'off',
+  captchaMode: captchaEnabled() ? 'turnstile' : 'honeypot+rate-limit',
+  paymentsMode: 'tracking-only', // no merchant account: milestone amounts are tracked, no real money moves
+  counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length,
+    demoUsers: db.users.filter(u => u.isDemo).length, demoGigs: db.gigs.filter(g => g.isDemo).length },
   time: now(),
+}));
+app.get('/api/config', (req, res) => res.json({
+  turnstileSiteKey: captchaEnabled() ? TURNSTILE_SITE_KEY : '',
+  paymentsMode: 'tracking-only',
+  demoData: db.gigs.some(g => g.isDemo),
 }));
 const viewThrottle = new Map();
 const publicCache = (req, res, next) => { res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120'); next(); };
@@ -446,7 +521,7 @@ app.get('/api/home', publicCache, (req, res) => {
   res.json({
     categories: CATEGORIES.map(name => ({ name, gigs: approved.filter(g => g.category === name).length })),
     gigs: featured, sellers: sellers.slice(0, 4),
-    counts: { gigs: approved.length, sellers: sellers.length, contracts: db.contracts.length },
+    counts: { gigs: approved.length, sellers: sellers.length, contracts: db.contracts.length, demoGigs: approved.filter(g => g.isDemo).length, demoSellers: sellers.filter(x => x.isDemo).length },
     reviews: db.reviews.slice().sort((a,b)=>b.rating-a.rating).slice(0,3).map(r=>({buyerName:r.buyerName,rating:r.rating,comment:r.comment,sellerName:(byId('users',r.sellerId)||{}).name||'Seller'})),
     trending: ['React website','Logo design','Flutter app','SEO articles','Short-form video','REST API'],
   });
@@ -516,6 +591,7 @@ app.get('/api/sellers/:id', (req, res) => {
 
 /* ---------------- auth & profile ---------------- */
 app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) => {
+  if (!(await verifyCaptcha(req))) return err(res, 400, 'Please complete the captcha check and try again.');
   const name = clean(req.body.name, 80), email = clean(req.body.email, 160).toLowerCase();
   const password = String(req.body.password || ''), role = clean(req.body.role, 20);
   if (name.length < 2) return err(res, 400, 'Please enter your full name.');
@@ -528,6 +604,7 @@ app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) =
     const supaUser = data.user || data;
     const u = await syncSupabaseProfile({ ...supaUser, email, user_metadata: { name, role } }, { name, email, role, headline: req.body.headline, bio: req.body.bio, skills: req.body.skills, location: req.body.location });
     if (!data.access_token) return res.status(202).json({ needsEmailConfirmation: true, message: 'Account created. Please confirm your email, then sign in.', user: publicUser(u, true) });
+    void sendEmail(email, 'Welcome to WorkNest', 'Hi ' + name + ',\n\nYour WorkNest ' + role + ' account is ready. Open WorkNest: ' + SITE_URL + '/#/dashboard');
     return res.status(201).json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
   }
   if (db.users.some(u => u.email === email)) return err(res, 409, 'An account with this email already exists. Please sign in.');
@@ -539,9 +616,11 @@ app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) =
     portfolio: [], avatarHue: Math.floor(Math.random() * 360),
     password: hashPassword(password), createdAt: now() };
   db.users.push(u); await persist('users', u);
+  void sendEmail(email, 'Welcome to WorkNest', 'Hi ' + name + ',\n\nYour WorkNest ' + role + ' account is ready. Open WorkNest: ' + SITE_URL + '/#/dashboard');
   res.status(201).json({ token: signToken(u), user: publicUser(u, true), authMode: 'local' });
 }));
 app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
+  if (!(await verifyCaptcha(req))) return err(res, 400, 'Please complete the captcha check and try again.');
   const email = clean(req.body.email, 160).toLowerCase();
   const pw = String(req.body.password || '').slice(0,128);
   const local = db.users.find(x => x.email === email);
@@ -551,6 +630,12 @@ app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
     if (ok && data.access_token) {
       const u = await syncSupabaseProfile(data.user);
       if (u.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
+      const factor = (data.user.factors || []).find(f => f.factor_type === 'totp' && f.status === 'verified');
+      if (factor && decodeJwtPayload(data.access_token).aal !== 'aal2') {
+        const ch = await supaAuth('/factors/' + factor.id + '/challenge', { token: data.access_token, body: {} });
+        if (ch.ok && ch.data.id) return res.json({ mfaRequired: true, factorId: factor.id, challengeId: ch.data.id, token: data.access_token });
+        return err(res, 500, 'Two-factor check could not start. Please try again.');
+      }
       return res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
     }
     // migrate a pre-Supabase local account after proving the old password
@@ -598,6 +683,7 @@ app.patch('/api/profile', auth, wrap(async (req, res) => {
   if (req.body.videoUrl != null) u.videoUrl = mediaUrl(req.body.videoUrl);
   if (req.body.education != null) u.education = clean(req.body.education, 200);
   if (Array.isArray(req.body.certifications)) u.certifications = req.body.certifications.map(x => clean(x, 120)).filter(Boolean).slice(0, 10);
+  if (typeof req.body.emailNotifications === 'boolean') u.emailNotifications = req.body.emailNotifications;
   if (typeof req.body.vacationMode === 'boolean') { u.vacationMode = req.body.vacationMode; if (u.vacationMode) u.online = false; }
   await persist('users', u);
   res.json({ user: publicUser(u, true) });
@@ -620,11 +706,80 @@ app.post('/api/auth/change-password', auth, rateLimit(10,15*60*1000), wrap(async
   res.json({ ok: true });
 }));
 
+/* ---------------- two-factor authentication (Supabase TOTP) ---------------- */
+const bearer = req => (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+app.get('/api/auth/mfa', auth, wrap(async (req, res) => {
+  if (!supabaseAuthOn()) return res.json({ available: false, enabled: false, reason: 'Two-factor needs Supabase Auth.' });
+  const { ok, data } = await supaAuth('/user', { method: 'GET', token: bearer(req) });
+  if (!ok) return res.json({ available: false, enabled: false, reason: 'Sign in again to manage two-factor authentication.' });
+  const factors = (data.factors || []).filter(f => f.factor_type === 'totp');
+  res.json({ available: true, enabled: factors.some(f => f.status === 'verified'),
+    factors: factors.map(f => ({ id: f.id, status: f.status, friendlyName: f.friendly_name || 'Authenticator app' })) });
+}));
+app.post('/api/auth/mfa/enroll', auth, rateLimit(10, 15 * 60 * 1000), wrap(async (req, res) => {
+  if (!supabaseAuthOn()) return err(res, 400, 'Two-factor needs Supabase Auth.');
+  const { ok, data } = await supaAuth('/factors', { token: bearer(req),
+    body: { factor_type: 'totp', friendly_name: 'WorkNest authenticator', issuer: 'WorkNest' } });
+  if (!ok || !data.id) return err(res, 400, data.msg || data.message || 'Could not start two-factor setup. Sign in again and retry.');
+  res.status(201).json({ factorId: data.id, secret: data.totp && data.totp.secret, uri: data.totp && data.totp.uri });
+}));
+app.post('/api/auth/mfa/verify', rateLimit(15, 15 * 60 * 1000), wrap(async (req, res) => {
+  if (!supabaseAuthOn()) return err(res, 400, 'Two-factor needs Supabase Auth.');
+  const token = bearer(req);
+  const factorId = clean(req.body.factorId, 80), code = clean(req.body.code, 12);
+  let challengeId = clean(req.body.challengeId, 80);
+  if (!token || !factorId || !/^\d{6}$/.test(code)) return err(res, 400, 'Enter the 6-digit code from your authenticator app.');
+  if (!challengeId) {
+    const ch = await supaAuth('/factors/' + factorId + '/challenge', { token, body: {} });
+    if (!ch.ok || !ch.data.id) return err(res, 400, 'Two-factor challenge expired. Please try again.');
+    challengeId = ch.data.id;
+  }
+  const { ok, data } = await supaAuth('/factors/' + factorId + '/verify', { token, body: { challenge_id: challengeId, code } });
+  if (!ok || !data.access_token) return err(res, 401, 'That code is not correct or has expired. Check your authenticator app and try again.');
+  supaTokenCache.delete(token);
+  const u = await syncSupabaseProfile(data.user);
+  if (u.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
+  res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+}));
+app.delete('/api/auth/mfa/:factorId', auth, rateLimit(10, 15 * 60 * 1000), wrap(async (req, res) => {
+  if (!supabaseAuthOn()) return err(res, 400, 'Two-factor needs Supabase Auth.');
+  const { ok, data } = await supaAuth('/factors/' + clean(req.params.factorId, 80), { method: 'DELETE', token: bearer(req) });
+  if (!ok) return err(res, 400, data.msg || data.message || 'Could not turn off two-factor. You may need to sign in with your code first.');
+  res.json({ ok: true });
+}));
+
 /* ---------------- uploads (profile / gig / video / attachments) ----------------
-   Files are validated by magic bytes, stored as media records (Postgres
-   JSONB in production, memory locally) and served from /api/media/:id.
-   Images are compressed in the browser before upload. Limits keep the
-   database healthy: image 3MB, video 8MB, document 5MB. */
+   Files are validated by magic bytes and served from /api/media/:id.
+   Storage order: Supabase Storage bucket (when SUPABASE_SERVICE_ROLE_KEY
+   is set server-side) -> Postgres JSONB -> memory (local demo).
+   Images are compressed in the browser before upload. Limits:
+   image 3MB, video 8MB, document 5MB. */
+const STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'worknest-media';
+let bucketReady = null;
+async function storageFetch(pathname, opts = {}) {
+  return fetch(SUPABASE_URL + '/storage/v1' + pathname, {
+    ...opts,
+    headers: { Authorization: 'Bearer ' + process.env.SUPABASE_SERVICE_ROLE_KEY,
+      apikey: process.env.SUPABASE_SERVICE_ROLE_KEY, ...(opts.headers || {}) },
+    signal: AbortSignal.timeout(30000),
+  });
+}
+async function ensureStorageBucket() {
+  if (!bucketReady) bucketReady = (async () => {
+    const res = await storageFetch('/bucket', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: STORAGE_BUCKET, name: STORAGE_BUCKET, public: false, file_size_limit: 8388608 }) });
+    if (!res.ok && res.status !== 409) throw new Error('bucket create failed: ' + res.status);
+  })().catch(e => { bucketReady = null; throw e; });
+  return bucketReady;
+}
+async function uploadToStorage(record, buf) {
+  await ensureStorageBucket();
+  const objectPath = record.ownerId + '/' + record.id + '.' + record.name.split('.').pop().replace(/[^a-z0-9]/gi, '').slice(0, 8);
+  const res = await storageFetch('/object/' + STORAGE_BUCKET + '/' + objectPath, {
+    method: 'POST', headers: { 'Content-Type': record.mime, 'x-upsert': 'false' }, body: buf });
+  if (!res.ok) throw new Error('storage upload failed: ' + res.status);
+  return objectPath;
+}
 const memoryMedia = new Map();
 const UPLOAD_KINDS = {
   image: { mimes: { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }, max: 3 * 1024 * 1024 },
@@ -654,9 +809,15 @@ app.post('/api/uploads', auth, rateLimit(60, 15 * 60 * 1000), wrap(async (req, r
   if (!mime || !spec.mimes[mime])
     return err(res, 400, kind === 'video' ? 'Please upload an MP4 or WebM video.' : kind === 'image' ? 'Please upload a PNG, JPG, WebP or GIF image.' : 'Please upload a PDF or image file.');
   const record = { id: id(), ownerId: req.user.id, kind, mime, name: clean(req.body.name, 120) || ('upload.' + spec.mimes[mime]),
-    size: buf.length, data: buf.toString('base64'), createdAt: now() };
+    size: buf.length, createdAt: now() };
+  let storedIn = pool ? 'postgres' : 'memory';
+  if (storageMode() === 'supabase-storage') {
+    try { record.storagePath = await uploadToStorage(record, buf); record.storageBucket = STORAGE_BUCKET; storedIn = 'supabase-storage'; }
+    catch (e) { console.error('Supabase Storage upload failed, falling back to database:', e.message); }
+  }
+  if (!record.storagePath) record.data = buf.toString('base64');
   if (pool) await persist('media', record); else memoryMedia.set(record.id, record);
-  res.status(201).json({ url: '/api/media/' + record.id, name: record.name, size: record.size, mime });
+  res.status(201).json({ url: '/api/media/' + record.id, name: record.name, size: record.size, mime, storedIn });
 }));
 app.get('/api/media/:id', wrap(async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return err(res, 404, 'File not found.');
@@ -666,6 +827,17 @@ app.get('/api/media/:id', wrap(async (req, res) => {
     record = r.rows[0] && r.rows[0].data;
   }
   if (!record) return err(res, 404, 'File not found.');
+  if (record.storagePath && storageMode() === 'supabase-storage') {
+    // Private bucket: hand out a short-lived signed URL so video range
+    // requests are served by Supabase Storage, not this function.
+    const sign = await storageFetch('/object/sign/' + (record.storageBucket || STORAGE_BUCKET) + '/' + record.storagePath,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
+    const signed = await sign.json().catch(() => ({}));
+    if (sign.ok && signed.signedURL) return res.redirect(302, SUPABASE_URL + '/storage/v1' + signed.signedURL);
+    console.error('Storage signed URL failed', sign.status);
+    return err(res, 502, 'File is temporarily unavailable. Please try again.');
+  }
+  if (!record.data) return err(res, 404, 'File not found.');
   const buf = Buffer.from(record.data, 'base64');
   res.set({ 'Content-Type': record.mime, 'Content-Length': buf.length,
     'Cache-Control': 'public, max-age=31536000, immutable',
@@ -695,6 +867,7 @@ app.post('/api/profile/switch-role', auth, wrap(async (req, res) => {
 
 /* ---------------- forgot / reset password ---------------- */
 app.post('/api/auth/forgot-password', rateLimit(5, 15 * 60 * 1000), wrap(async (req, res) => {
+  if (!(await verifyCaptcha(req))) return err(res, 400, 'Please complete the captcha check and try again.');
   const email = clean(req.body.email, 160).toLowerCase();
   const generic = { ok: true, message: 'If an account exists for that email, a password reset link is on its way. Check your inbox and spam folder.' };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 400, 'Please enter a valid email address.');
@@ -1003,7 +1176,7 @@ app.patch('/api/contracts/:id', auth, wrap(async (req, res) => {
     if (!ms.length || ms.some(m => m.status !== 'released'))
       return err(res, 409, 'Approve and release all milestones before completing the contract.');
     c.status = 'completed'; c.completedAt = now(); await persist('contracts', c);
-    await notify(c.sellerId, `Contract completed: "${c.gigTitle}". Payment released.`, '#/contract/' + c.id);
+    await notify(c.sellerId, `Contract completed: "${c.gigTitle}". Milestone value marked released (payment tracking only).`, '#/contract/' + c.id);
     return res.json({ contract: contractView(c) });
   }
   if (action === 'cancel') {
@@ -1084,7 +1257,7 @@ app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
     if (m.status !== 'submitted') return err(res, 409, 'Milestone must be submitted before approval.');
     m.status = 'released'; m.releasedAt = now();
     await persist('milestones', m);
-    await notify(c.sellerId, `Milestone "${m.title}" approved — $${m.amount} released.`, '#/earnings');
+    await notify(c.sellerId, `Milestone "${m.title}" approved — $${m.amount} marked released (payment tracking only).`, '#/earnings');
   } else if (action === 'revision') {
     if (req.user.id !== c.buyerId) return err(res, 403, 'Only the buyer can request a revision.');
     if (m.status !== 'submitted') return err(res, 409, 'Milestone must be submitted before requesting a revision.');
@@ -1191,6 +1364,35 @@ app.get('/api/dashboard', auth, (req, res) => {
 });
 
 /* ---------------- admin ---------------- */
+app.post('/api/admin/purge-demo', auth, requireRole('admin'), wrap(async (req, res) => {
+  if (clean(req.body.confirm, 40) !== 'PURGE DEMO') return err(res, 400, 'Type PURGE DEMO to confirm removing all demo data.');
+  const demoUserIds = new Set(db.users.filter(u => u.isDemo).map(u => u.id));
+  const demoGigIds = new Set(db.gigs.filter(g => g.isDemo || demoUserIds.has(g.ownerId)).map(g => g.id));
+  const realRefs = [
+    ...db.proposals.filter(p => demoGigIds.has(p.gigId) && !demoUserIds.has(p.buyerId)),
+    ...db.contracts.filter(c => demoGigIds.has(c.gigId) && !(demoUserIds.has(c.buyerId) && demoUserIds.has(c.sellerId))),
+    ...db.offers.filter(o => !demoUserIds.has(o.sellerId) && db.requests.some(r => r.id === o.requestId && demoUserIds.has(r.buyerId))),
+  ];
+  if (realRefs.length) return err(res, 409, 'Demo data is linked to ' + realRefs.length + ' real order/contract record(s). Resolve those first, then purge.');
+  const plan = {
+    reviews: db.reviews.filter(r => r.isDemo || demoUserIds.has(r.sellerId)),
+    requests: db.requests.filter(r => r.isDemo || demoUserIds.has(r.buyerId)),
+    gigs: db.gigs.filter(g => demoGigIds.has(g.id)),
+    users: db.users.filter(u => demoUserIds.has(u.id)),
+    notifications: db.notifications.filter(n => demoUserIds.has(n.userId)),
+    favorites: db.favorites.filter(f => demoUserIds.has(f.userId) || demoGigIds.has(f.gigId) || demoUserIds.has(f.sellerId)),
+    reports: db.reports.filter(r => demoGigIds.has(r.gigId) || demoUserIds.has(r.reporterId)),
+  };
+  const counts = {};
+  for (const [c, rows] of Object.entries(plan)) {
+    counts[c] = rows.length;
+    const ids = new Set(rows.map(r => r.id));
+    db[c] = db[c].filter(r => !ids.has(r.id));
+    for (const rid of ids) await removeRecord(c, rid);
+  }
+  statsCache = null;
+  res.json({ ok: true, removed: counts, note: 'Demo data removed. Set SEED_DEMO_DATA=false in the server environment so it never re-seeds on a fresh database.' });
+}));
 app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
   res.json({ stats: {
     buyers: db.users.filter(u => u.role === 'buyer').length,
@@ -1202,6 +1404,9 @@ app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
     completedContracts: db.contracts.filter(c => c.status === 'completed').length,
     revenueVolume: db.milestones.filter(m => m.status === 'released').reduce((a, m) => a + m.amount, 0),
     reviews: db.reviews.length, openReports: db.reports.filter(r=>r.status==='open').length, dbMode,
+    demoUsers: db.users.filter(u=>u.isDemo).length, demoGigs: db.gigs.filter(g=>g.isDemo).length,
+    storageMode: storageMode(), emailMode: emailEnabled() ? 'resend' : 'off',
+    captchaMode: captchaEnabled() ? 'turnstile' : 'honeypot+rate-limit', paymentsMode: 'tracking-only',
   } });
 });
 app.get('/api/admin/users', auth, requireRole('admin'), (req, res) =>
