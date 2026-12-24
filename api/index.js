@@ -13,6 +13,15 @@ app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Op
 app.use('/api/uploads', express.json({ limit: '11mb' }));
 app.use(express.json({ limit: '256kb' }));
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+app.use('/api', (req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.headers.origin;
+  if (origin) {
+    try { if (new URL(origin).host !== req.headers.host) return res.status(403).json({ error: 'Cross-site requests are not allowed.' }); }
+    catch { return res.status(403).json({ error: 'Cross-site requests are not allowed.' }); }
+  }
+  next();
+});
 app.use((e, req, res, next) => { if (e && (e.type === 'entity.parse.failed' || e.type === 'entity.too.large')) return res.status(e.status || 400).json({ error: e.type === 'entity.too.large' ? 'Request is too large.' : 'Invalid request data.' }); next(e); });
 app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: 0, etag: true, setHeaders: (res, filePath) => res.setHeader('Cache-Control', filePath.endsWith('logo.svg') ? 'public, max-age=86400, stale-while-revalidate=604800' : 'public, max-age=0, must-revalidate') }));
 app.set('etag', 'strong');
@@ -55,6 +64,31 @@ function readToken(t) {
   } catch { return null; }
 }
 
+/* Session tokens live in httpOnly cookies, never in localStorage.
+   Bearer tokens are still accepted for API clients / MFA intermediate step. */
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+const cookieSecure = req => !!(process.env.VERCEL || req.secure || req.headers['x-forwarded-proto'] === 'https');
+function setAuthCookies(req, res, access, refresh) {
+  const base = `Path=/; HttpOnly; SameSite=Lax${cookieSecure(req) ? '; Secure' : ''}`;
+  const cookies = [`wn_access=${encodeURIComponent(access)}; ${base}; Max-Age=${7 * 86400}`];
+  if (refresh) cookies.push(`wn_refresh=${encodeURIComponent(refresh)}; ${base}; Max-Age=${30 * 86400}`);
+  res.setHeader('Set-Cookie', cookies);
+}
+function clearAuthCookies(req, res) {
+  const base = `Path=/; HttpOnly; SameSite=Lax${cookieSecure(req) ? '; Secure' : ''}; Max-Age=0`;
+  res.setHeader('Set-Cookie', [`wn_access=; ${base}`, `wn_refresh=; ${base}`]);
+}
+function requestToken(req) {
+  const bearer = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  return bearer || parseCookies(req).wn_access || '';
+}
 function seed() {
   const mkUser = (name, email, role, extra = {}) => {
     const u = Object.assign({
@@ -226,7 +260,14 @@ async function backfillDemoLabels() {
 async function backfillMarketplaceFields(){
   let changed=[];
   for(const u of db.users){ let dirty=false;
-    for(const [k,v] of Object.entries({online:u.role==='seller',lastActiveAt:now(),completionRate:u.role==='seller'?98:0,onTimeRate:u.role==='seller'?97:0,repeatClients:u.role==='seller'?12:0,portfolio:[],languages:['English']})) if(u[k]==null){u[k]=v;dirty=true;}
+    // Real sellers start with honest zero stats (computed live in
+    // publicUser from actual contracts). Only labelled demo sellers
+    // carry sample stats. Also undo the old fake-stat backfill.
+    const demoStats = u.isDemo && u.role==='seller';
+    for(const [k,v] of Object.entries({online:u.role==='seller',lastActiveAt:now(),completionRate:demoStats?98:0,onTimeRate:demoStats?97:0,repeatClients:demoStats?12:0,portfolio:[],languages:['English']})) if(u[k]==null){u[k]=v;dirty=true;}
+    if(!u.isDemo && u.completionRate===98 && u.onTimeRate===97 && u.repeatClients===12 &&
+       !db.contracts.some(c=>c.sellerId===u.id && c.status==='completed')){
+      u.completionRate=0; u.onTimeRate=0; u.repeatClients=0; dirty=true; }
     if(dirty) changed.push(['users',u]); }
   for(const g of db.gigs){ let dirty=false;
     if(!Array.isArray(g.extras)||!g.extras.length){g.extras=[{id:'extra-fast',title:'Extra-fast delivery',description:'Priority queue and faster delivery',price:Math.max(20,Math.round((g.price||100)*.25)),extraDays:-1},{id:'extra-support',title:'30 days priority support',description:'Fast fixes and guidance after delivery',price:Math.max(25,Math.round((g.price||100)*.3)),extraDays:0}];dirty=true;}
@@ -250,6 +291,12 @@ function init() {
         // NOTE: no session advisory lock — Supabase transaction pooler can
         // leak it and block every later instance. Seed claim row instead.
         await pool.query(`CREATE TABLE IF NOT EXISTS worknest_meta (key TEXT PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now())`);
+        // Shared across serverless instances: rate-limit buckets and
+        // single-use proof-of-work captcha nonces.
+        await pool.query(`CREATE TABLE IF NOT EXISTS worknest_rate_limits (key TEXT PRIMARY KEY, count INT NOT NULL, reset_at TIMESTAMPTZ NOT NULL)`);
+        await pool.query(`CREATE TABLE IF NOT EXISTS worknest_challenges (nonce TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL)`);
+        await pool.query(`ALTER TABLE worknest_rate_limits ENABLE ROW LEVEL SECURITY`);
+        await pool.query(`ALTER TABLE worknest_challenges ENABLE ROW LEVEL SECURITY`);
         await loadFromPg();
         dbMode = 'postgres';
         if (!db.users.length && seedDemoEnabled()) {
@@ -318,6 +365,21 @@ function publicUser(u, includePrivate) {
   rest.rating = st.avg(rs); rest.reviewCount = rs.length;
   rest.completedJobs = st.jobs[u.id] || 0;
   rest.activeGigs = st.gigs[u.id] || 0;
+  if (!u.isDemo) {
+    // Honest stats from real contracts only; new sellers show 0 / —
+    const mine = db.contracts.filter(c => c.sellerId === u.id);
+    const completed = mine.filter(c => c.status === 'completed');
+    const cancelled = mine.filter(c => c.status === 'cancelled');
+    rest.completionRate = (completed.length + cancelled.length)
+      ? Math.round(completed.length / (completed.length + cancelled.length) * 100) : 0;
+    const released = db.milestones.filter(m => m.status === 'released' && m.submittedAt &&
+      mine.some(c => c.id === m.contractId));
+    rest.onTimeRate = released.length
+      ? Math.round(released.filter(m => m.submittedAt.slice(0, 10) <= m.dueDate).length / released.length * 100) : 0;
+    const perBuyer = {};
+    completed.forEach(c => { perBuyer[c.buyerId] = (perBuyer[c.buyerId] || 0) + 1; });
+    rest.repeatClients = Object.values(perBuyer).filter(n => n > 1).length;
+  }
   return rest;
 }
 function slimSeller(u) {
@@ -397,9 +459,46 @@ async function supaAuth(pathname, { method = 'POST', body, token } = {}) {
 const TURNSTILE_SITE_KEY = process.env.TURNSTILE_SITE_KEY || '';
 const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || '';
 const captchaEnabled = () => !!(TURNSTILE_SITE_KEY && TURNSTILE_SECRET_KEY);
+const captchaMode = () => captchaEnabled() ? 'turnstile' : 'proof-of-work+honeypot+rate-limit';
+/* Built-in proof-of-work captcha used when Turnstile keys are not set:
+   the browser must find a counter whose SHA-256(nonce:counter) has
+   POW_DIFFICULTY leading zero bits. Nonces are single-use and shared
+   via Postgres, so replays across instances fail. */
+const POW_DIFFICULTY = 16;
+const powMemory = new Map();
+const powSig = (nonce, exp) => crypto.createHmac('sha256', SECRET).update('pow:' + nonce + ':' + exp).digest('base64url');
+function leadingZeroBits(buf) {
+  let bits = 0;
+  for (const byte of buf) {
+    if (byte === 0) { bits += 8; continue; }
+    bits += Math.clz32(byte) - 24; break;
+  }
+  return bits;
+}
+async function verifyPow(req) {
+  const nonce = clean(req.body && req.body.powNonce, 64);
+  const exp = Number(req.body && req.body.powExp);
+  const sig = clean(req.body && req.body.powSig, 100);
+  const counter = clean(req.body && req.body.powCounter, 20);
+  if (!/^[0-9a-f]{32}$/.test(nonce) || !Number.isFinite(exp) || exp < Date.now() || exp > Date.now() + 10 * 60 * 1000) return false;
+  const expect = powSig(nonce, exp);
+  if (sig.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return false;
+  if (!/^\d{1,12}$/.test(counter)) return false;
+  const hash = crypto.createHash('sha256').update(nonce + ':' + counter).digest();
+  if (leadingZeroBits(hash) < POW_DIFFICULTY) return false;
+  if (pool) {
+    try {
+      const r = await pool.query('DELETE FROM worknest_challenges WHERE nonce = $1 AND expires_at > now() RETURNING nonce', [nonce]);
+      return r.rowCount === 1;
+    } catch (e) { console.error('pow consume failed', e.message); return false; }
+  }
+  const storedExp = powMemory.get(nonce);
+  powMemory.delete(nonce);
+  return !!storedExp && storedExp > Date.now();
+}
 async function verifyCaptcha(req) {
   if (clean(req.body && req.body.website, 100)) return false; // honeypot: bots fill it, humans never see it
-  if (!captchaEnabled()) return true;
+  if (!captchaEnabled()) return verifyPow(req);
   const token = clean(req.body && req.body.captchaToken, 3000);
   if (!token) return false;
   try {
@@ -454,7 +553,7 @@ async function userFromSupabaseToken(token) {
   return user;
 }
 async function auth(req, res, next) {
-  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const raw = requestToken(req);
   let user = null;
   if (supabaseAuthOn() && raw.split('.').length === 3) {
     try { user = await userFromSupabaseToken(raw); } catch (e) { console.error('supabase auth verify failed', e.message); }
@@ -472,15 +571,54 @@ const requireRole = (...roles) => (req, res, next) =>
   roles.includes(req.user.role) ? next() : err(res, 403, `This action is for ${roles.join(' / ')} accounts only.`);
 const wrap = fn => (req, res) => Promise.resolve(fn(req, res)).catch(e => { console.error(e); err(res, 500, 'Something went wrong. Please try again.'); });
 
-/* rate limiting (per instance; auth stricter) */
-const rlBuckets=new Map();
-function rateLimit(max,windowMs){return(req,res,next)=>{const k=req.ip+':'+req.path,nowMs=Date.now();let b=rlBuckets.get(k);if(!b||nowMs>b.reset){b={count:0,reset:nowMs+windowMs};rlBuckets.set(k,b);}if(++b.count>max)return err(res,429,'Too many attempts. Please wait a few minutes and try again.');next();};}
-setInterval(()=>{const n=Date.now();for(const[k,b]of rlBuckets)if(n>b.reset)rlBuckets.delete(k);},60000).unref?.();
+/* Rate limiting shared across serverless instances via Postgres
+   (atomic upsert per bucket). Keys are hashed — no raw IPs/emails stored.
+   In-memory fallback only for local/demo mode without a database. */
+const rlBuckets = new Map();
+const rlKey = raw => crypto.createHash('sha256').update(raw).digest('hex');
+async function rlHit(key, windowMs) {
+  if (pool) {
+    try {
+      const r = await pool.query(
+        `INSERT INTO worknest_rate_limits (key, count, reset_at)
+         VALUES ($1, 1, now() + ($2 || ' milliseconds')::interval)
+         ON CONFLICT (key) DO UPDATE SET
+           count = CASE WHEN worknest_rate_limits.reset_at <= now() THEN 1 ELSE worknest_rate_limits.count + 1 END,
+           reset_at = CASE WHEN worknest_rate_limits.reset_at <= now() THEN now() + ($2 || ' milliseconds')::interval ELSE worknest_rate_limits.reset_at END
+         RETURNING count, reset_at`, [key, String(windowMs)]);
+      if (Math.random() < 0.01) pool.query('DELETE FROM worknest_rate_limits WHERE reset_at <= now()').catch(() => {});
+      return { count: r.rows[0].count, reset: new Date(r.rows[0].reset_at).getTime() };
+    } catch (e) { console.error('rate limit store failed, using memory:', e.message); }
+  }
+  const nowMs = Date.now();
+  let b = rlBuckets.get(key);
+  if (!b || nowMs > b.reset) { b = { count: 0, reset: nowMs + windowMs }; rlBuckets.set(key, b); }
+  return { count: ++b.count, reset: b.reset };
+}
+function rateLimit(max, windowMs) {
+  return async (req, res, next) => {
+    try {
+      const pathKey = req.path.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id');
+      const buckets = [{ key: rlKey(req.ip + ':' + pathKey), max }];
+      const email = clean(req.body && req.body.email, 160).toLowerCase();
+      if (email && req.path.startsWith('/auth/')) buckets.push({ key: rlKey('email:' + email + ':' + pathKey), max });
+      for (const bucket of buckets) {
+        const hit = await rlHit(bucket.key, windowMs);
+        if (hit.count > bucket.max) {
+          res.set('Retry-After', String(Math.max(1, Math.ceil((hit.reset - Date.now()) / 1000))));
+          return err(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
+        }
+      }
+      next();
+    } catch (e) { next(e); }
+  };
+}
+setInterval(() => { const n = Date.now(); for (const [k, b] of rlBuckets) if (n > b.reset) rlBuckets.delete(k); }, 60000).unref?.();
 
 const CONTACT_RE = /([\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d\s().-]{8,}\d|whatsapp|telegram|wa\.me|t\.me\/|instagram\.com|facebook\.com)/i;
 const hasContactInfo = (...texts) => texts.some(t => CONTACT_RE.test(String(t || '')));
 async function optionalViewer(req) {
-  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const raw = requestToken(req);
   if (!raw) return null;
   if (supabaseAuthOn() && raw.split('.').length === 3) { try { return await userFromSupabaseToken(raw); } catch { return null; } }
   const payload = readToken(raw);
@@ -499,7 +637,7 @@ const storageMode = () => (SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
 app.get('/api/health', (req, res) => res.json({
   ok: true, service: 'WorkNest', dbMode, permanent: dbMode === 'postgres', authMode: supabaseAuthOn() ? 'supabase' : 'local',
   storageMode: storageMode(), emailMode: emailEnabled() ? 'resend' : 'off',
-  captchaMode: captchaEnabled() ? 'turnstile' : 'honeypot+rate-limit',
+  captchaMode: captchaMode(),
   paymentsMode: 'tracking-only', // no merchant account: milestone amounts are tracked, no real money moves
   counts: { users: db.users.length, gigs: db.gigs.length, proposals: db.proposals.length, contracts: db.contracts.length, requests: db.requests.length, reviews: db.reviews.length,
     demoUsers: db.users.filter(u => u.isDemo).length, demoGigs: db.gigs.filter(g => g.isDemo).length },
@@ -590,6 +728,16 @@ app.get('/api/sellers/:id', (req, res) => {
 });
 
 /* ---------------- auth & profile ---------------- */
+app.get('/api/auth/challenge', rateLimit(120, 15 * 60 * 1000), wrap(async (req, res) => {
+  if (captchaEnabled()) return res.json({ captcha: 'turnstile' });
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const exp = Date.now() + 5 * 60 * 1000;
+  if (pool) {
+    await pool.query('INSERT INTO worknest_challenges (nonce, expires_at) VALUES ($1, to_timestamp($2 / 1000.0))', [nonce, exp]);
+    if (Math.random() < 0.05) pool.query('DELETE FROM worknest_challenges WHERE expires_at <= now()').catch(() => {});
+  } else powMemory.set(nonce, exp);
+  res.json({ captcha: 'proof-of-work', nonce, exp, difficulty: POW_DIFFICULTY, sig: powSig(nonce, exp) });
+}));
 app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) => {
   if (!(await verifyCaptcha(req))) return err(res, 400, 'Please complete the captcha check and try again.');
   const name = clean(req.body.name, 80), email = clean(req.body.email, 160).toLowerCase();
@@ -605,7 +753,8 @@ app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) =
     const u = await syncSupabaseProfile({ ...supaUser, email, user_metadata: { name, role } }, { name, email, role, headline: req.body.headline, bio: req.body.bio, skills: req.body.skills, location: req.body.location });
     if (!data.access_token) return res.status(202).json({ needsEmailConfirmation: true, message: 'Account created. Please confirm your email, then sign in.', user: publicUser(u, true) });
     void sendEmail(email, 'Welcome to WorkNest', 'Hi ' + name + ',\n\nYour WorkNest ' + role + ' account is ready. Open WorkNest: ' + SITE_URL + '/#/dashboard');
-    return res.status(201).json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+    setAuthCookies(req, res, data.access_token, data.refresh_token);
+    return res.status(201).json({ user: publicUser(u, true), authMode: 'supabase' });
   }
   if (db.users.some(u => u.email === email)) return err(res, 409, 'An account with this email already exists. Please sign in.');
   const u = { id: id(), name, email, role, status: 'active',
@@ -617,7 +766,8 @@ app.post('/api/auth/register', rateLimit(10,15*60*1000), wrap(async (req, res) =
     password: hashPassword(password), createdAt: now() };
   db.users.push(u); await persist('users', u);
   void sendEmail(email, 'Welcome to WorkNest', 'Hi ' + name + ',\n\nYour WorkNest ' + role + ' account is ready. Open WorkNest: ' + SITE_URL + '/#/dashboard');
-  res.status(201).json({ token: signToken(u), user: publicUser(u, true), authMode: 'local' });
+  setAuthCookies(req, res, signToken(u));
+  res.status(201).json({ user: publicUser(u, true), authMode: 'local' });
 }));
 app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
   if (!(await verifyCaptcha(req))) return err(res, 400, 'Please complete the captcha check and try again.');
@@ -636,7 +786,8 @@ app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
         if (ch.ok && ch.data.id) return res.json({ mfaRequired: true, factorId: factor.id, challengeId: ch.data.id, token: data.access_token });
         return err(res, 500, 'Two-factor check could not start. Please try again.');
       }
-      return res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+      setAuthCookies(req, res, data.access_token, data.refresh_token);
+      return res.json({ user: publicUser(u, true), authMode: 'supabase' });
     }
     // migrate a pre-Supabase local account after proving the old password
     if (local && local.password && verifyPassword(pw, local.password)) {
@@ -645,7 +796,8 @@ app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
       const retry = await supaAuth('/token?grant_type=password', { body: { email, password: pw } });
       if (retry.ok && retry.data.access_token) {
         const u = await syncSupabaseProfile(retry.data.user, { name: local.name, email, role });
-        return res.json({ token: retry.data.access_token, refreshToken: retry.data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+        setAuthCookies(req, res, retry.data.access_token, retry.data.refresh_token);
+        return res.json({ user: publicUser(u, true), authMode: 'supabase' });
       }
       return err(res, 401, 'Please confirm your email, then sign in again.');
     }
@@ -654,37 +806,44 @@ app.post('/api/auth/login', rateLimit(15,15*60*1000), wrap(async (req, res) => {
   if (!local) { verifyPassword(pw, hashPassword('dummy')); return err(res, 401, 'Incorrect email or password.'); }
   if (!verifyPassword(pw, local.password)) return err(res, 401, 'Incorrect email or password.');
   if (local.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
-  res.json({ token: signToken(local), user: publicUser(local, true), authMode: 'local' });
+  setAuthCookies(req, res, signToken(local));
+  res.json({ user: publicUser(local, true), authMode: 'local' });
 }));
 app.post('/api/auth/refresh', rateLimit(30,15*60*1000), wrap(async (req, res) => {
   if (!supabaseAuthOn()) return err(res, 400, 'Refresh is only available with Supabase Auth.');
-  const { ok, data } = await supaAuth('/token?grant_type=refresh_token', { body: { refresh_token: clean(req.body.refreshToken, 500) } });
-  if (!ok || !data.access_token) return err(res, 401, 'Session expired. Please sign in again.');
+  const refreshToken = clean(req.body.refreshToken, 500) || parseCookies(req).wn_refresh || '';
+  const { ok, data } = await supaAuth('/token?grant_type=refresh_token', { body: { refresh_token: refreshToken } });
+  if (!ok || !data.access_token) { clearAuthCookies(req, res); return err(res, 401, 'Session expired. Please sign in again.'); }
   const u = await syncSupabaseProfile(data.user);
-  res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true) });
+  setAuthCookies(req, res, data.access_token, data.refresh_token);
+  res.json({ user: publicUser(u, true) });
 }));
 app.post('/api/auth/logout', wrap(async (req, res) => {
-  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const raw = requestToken(req);
   if (supabaseAuthOn() && raw.split('.').length === 3) { supaTokenCache.delete(raw); await supaAuth('/logout', { token: raw }).catch(() => {}); }
+  clearAuthCookies(req, res);
   res.json({ ok: true });
 }));
 app.get('/api/auth/me', auth, (req, res) => res.json({ user: publicUser(req.user, true) }));
 app.patch('/api/profile', auth, wrap(async (req, res) => {
   const u = req.user;
-  if (req.body.name != null) { const n = clean(req.body.name, 80); if (n.length < 2) return err(res, 400, 'Name is too short.'); u.name = n; }
-  ['headline', 'bio', 'location', 'responseTime'].forEach(f => { if (req.body[f] != null) u[f] = clean(req.body[f], f === 'bio' ? 1500 : 140); });
-  if (Array.isArray(req.body.skills)) u.skills = req.body.skills.map(s => clean(s, 40)).filter(Boolean).slice(0, 15);
-  if (Array.isArray(req.body.languages)) u.languages = req.body.languages.map(s => clean(s, 40)).filter(Boolean).slice(0, 8);
-  if (typeof req.body.online === 'boolean') { u.online = req.body.online; u.lastActiveAt = now(); }
-  if (hasContactInfo(u.headline, u.bio)) return err(res, 400, 'Please remove email, phone or social handles from your profile — keep contact inside WorkNest.');
-  if (Array.isArray(req.body.portfolio)) u.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development', imageUrl: mediaUrl(p.imageUrl), description: clean(p.description, 300) })).filter(p => p.title);
-  if (req.body.avatarUrl != null) u.avatarUrl = mediaUrl(req.body.avatarUrl);
-  if (req.body.coverUrl != null) u.coverUrl = mediaUrl(req.body.coverUrl);
-  if (req.body.videoUrl != null) u.videoUrl = mediaUrl(req.body.videoUrl);
-  if (req.body.education != null) u.education = clean(req.body.education, 200);
-  if (Array.isArray(req.body.certifications)) u.certifications = req.body.certifications.map(x => clean(x, 120)).filter(Boolean).slice(0, 10);
-  if (typeof req.body.emailNotifications === 'boolean') u.emailNotifications = req.body.emailNotifications;
-  if (typeof req.body.vacationMode === 'boolean') { u.vacationMode = req.body.vacationMode; if (u.vacationMode) u.online = false; }
+  const patch = {};
+  if (req.body.name != null) { const n = clean(req.body.name, 80); if (n.length < 2) return err(res, 400, 'Name is too short.'); patch.name = n; }
+  ['headline', 'bio', 'location', 'responseTime'].forEach(f => { if (req.body[f] != null) patch[f] = clean(req.body[f], f === 'bio' ? 1500 : 140); });
+  if (hasContactInfo(patch.headline != null ? patch.headline : u.headline, patch.bio != null ? patch.bio : u.bio))
+    return err(res, 400, 'Please remove email, phone or social handles from your profile — keep contact inside WorkNest.');
+  if (Array.isArray(req.body.skills)) patch.skills = req.body.skills.map(x => clean(x, 40)).filter(Boolean).slice(0, 15);
+  if (Array.isArray(req.body.languages)) patch.languages = req.body.languages.map(x => clean(x, 40)).filter(Boolean).slice(0, 8);
+  if (typeof req.body.online === 'boolean') { patch.online = req.body.online; patch.lastActiveAt = now(); }
+  if (Array.isArray(req.body.portfolio)) patch.portfolio = req.body.portfolio.slice(0, 12).map(p => ({ title: clean(p.title, 90), category: CATEGORIES.includes(p.category) ? p.category : 'Development', imageUrl: mediaUrl(p.imageUrl), description: clean(p.description, 300) })).filter(p => p.title);
+  if (req.body.avatarUrl != null) patch.avatarUrl = mediaUrl(req.body.avatarUrl);
+  if (req.body.coverUrl != null) patch.coverUrl = mediaUrl(req.body.coverUrl);
+  if (req.body.videoUrl != null) patch.videoUrl = mediaUrl(req.body.videoUrl);
+  if (req.body.education != null) patch.education = clean(req.body.education, 200);
+  if (Array.isArray(req.body.certifications)) patch.certifications = req.body.certifications.map(x => clean(x, 120)).filter(Boolean).slice(0, 10);
+  if (typeof req.body.emailNotifications === 'boolean') patch.emailNotifications = req.body.emailNotifications;
+  if (typeof req.body.vacationMode === 'boolean') { patch.vacationMode = req.body.vacationMode; if (patch.vacationMode) patch.online = false; }
+  Object.assign(u, patch); // mutate only after every validation passed
   await persist('users', u);
   res.json({ user: publicUser(u, true) });
 }));
@@ -693,12 +852,13 @@ app.post('/api/auth/change-password', auth, rateLimit(10,15*60*1000), wrap(async
   const current = String(req.body.currentPassword || ''), nextPw = String(req.body.newPassword || '');
   if (nextPw.length < 8 || nextPw.length > 128) return err(res, 400, 'New password must be 8–128 characters.');
   if (current === nextPw) return err(res, 400, 'New password must be different from the current one.');
-  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const raw = requestToken(req);
   if (supabaseAuthOn() && raw.split('.').length === 3) {
     const check = await supaAuth('/token?grant_type=password', { body: { email: req.user.email, password: current } });
     if (!check.ok) return err(res, 401, 'Current password is incorrect.');
     const upd = await supaAuth('/user', { method: 'PUT', token: raw, body: { password: nextPw } });
     if (!upd.ok) return err(res, 400, upd.data.msg || upd.data.message || 'Could not change password.');
+    await supaAuth('/logout?scope=others', { token: raw }).catch(() => {}); // revoke other sessions
     return res.json({ ok: true });
   }
   if (!req.user.password || !verifyPassword(current, req.user.password)) return err(res, 401, 'Current password is incorrect.');
@@ -707,7 +867,7 @@ app.post('/api/auth/change-password', auth, rateLimit(10,15*60*1000), wrap(async
 }));
 
 /* ---------------- two-factor authentication (Supabase TOTP) ---------------- */
-const bearer = req => (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+const bearer = req => requestToken(req);
 app.get('/api/auth/mfa', auth, wrap(async (req, res) => {
   if (!supabaseAuthOn()) return res.json({ available: false, enabled: false, reason: 'Two-factor needs Supabase Auth.' });
   const { ok, data } = await supaAuth('/user', { method: 'GET', token: bearer(req) });
@@ -739,7 +899,8 @@ app.post('/api/auth/mfa/verify', rateLimit(15, 15 * 60 * 1000), wrap(async (req,
   supaTokenCache.delete(token);
   const u = await syncSupabaseProfile(data.user);
   if (u.status === 'suspended') return err(res, 403, 'This account has been suspended. Contact support.');
-  res.json({ token: data.access_token, refreshToken: data.refresh_token, user: publicUser(u, true), authMode: 'supabase' });
+  setAuthCookies(req, res, data.access_token, data.refresh_token);
+  res.json({ user: publicUser(u, true), authMode: 'supabase' });
 }));
 app.delete('/api/auth/mfa/:factorId', auth, rateLimit(10, 15 * 60 * 1000), wrap(async (req, res) => {
   if (!supabaseAuthOn()) return err(res, 400, 'Two-factor needs Supabase Auth.');
@@ -796,19 +957,97 @@ function sniffMime(buf) {
   if (buf.length > 5 && buf.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
   return '';
 }
+/* Structural validation beyond magic bytes: truncated/corrupt files and
+   renamed files are rejected. */
+const CRC_TABLE = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(buf) { let c = 0xffffffff; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function validateFileStructure(buf, mime) {
+  try {
+    if (mime === 'image/png') {
+      let off = 8, first = true;
+      while (off + 12 <= buf.length) {
+        const len = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8);
+        if (off + 12 + len > buf.length) return false;
+        if (type === 'IHDR' && crc32(buf.subarray(off + 4, off + 8 + len)) !== buf.readUInt32BE(off + 8 + len)) return false;
+        if (first && (type !== 'IHDR' || len !== 13)) return false;
+        first = false; off += 12 + len;
+        if (type === 'IEND') return len === 0 && off === buf.length;
+      }
+      return false;
+    }
+    if (mime === 'image/jpeg') {
+      if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) return false;
+      let off = 2, sawSof = false;
+      while (off + 4 <= buf.length) {
+        if (buf[off] !== 0xff) return false;
+        const marker = buf[off + 1];
+        if (marker === 0xda) return sawSof; // SOS: entropy data follows, EOI checked above
+        if (marker === 0xd9) return sawSof;
+        const len = buf.readUInt16BE(off + 2);
+        if (len < 2 || off + 2 + len > buf.length) return false;
+        if ([0xc0, 0xc1, 0xc2].includes(marker)) sawSof = true;
+        off += 2 + len;
+      }
+      return false;
+    }
+    if (mime === 'image/webp') {
+      if (buf.readUInt32LE(4) !== buf.length - 8) return false;
+      const chunk = buf.toString('ascii', 12, 16);
+      return ['VP8 ', 'VP8L', 'VP8X'].includes(chunk) && 20 + buf.readUInt32LE(16) <= buf.length;
+    }
+    if (mime === 'image/gif') {
+      return /^GIF8[79]a$/.test(buf.toString('ascii', 0, 6)) && buf.readUInt16LE(6) > 0 &&
+        buf.readUInt16LE(8) > 0 && buf[buf.length - 1] === 0x3b;
+    }
+    if (mime === 'application/pdf') {
+      const tail = buf.subarray(Math.max(0, buf.length - 2048)).toString('latin1');
+      return tail.includes('%%EOF') && tail.includes('startxref');
+    }
+    if (mime === 'video/mp4') {
+      let off = 0, sawMoov = false, sawMdat = false, first = true;
+      while (off + 8 <= buf.length) {
+        let size = buf.readUInt32BE(off);
+        const type = buf.toString('ascii', off + 4, off + 8);
+        if (size === 1) { if (off + 16 > buf.length) return false; size = Number(buf.readBigUInt64BE(off + 8)); }
+        else if (size === 0) size = buf.length - off;
+        if (size < 8 || off + size > buf.length) return false;
+        if (first && type !== 'ftyp') return false;
+        first = false;
+        if (type === 'moov') sawMoov = true;
+        if (type === 'mdat') sawMdat = true;
+        off += size;
+      }
+      return off === buf.length && sawMoov && sawMdat;
+    }
+    if (mime === 'video/webm') {
+      const head = buf.subarray(0, Math.min(buf.length, 4096));
+      return head.includes(Buffer.from('webm')) && buf.includes(Buffer.from([0x18, 0x53, 0x80, 0x67]));
+    }
+    return false;
+  } catch { return false; }
+}
 app.post('/api/uploads', auth, rateLimit(60, 15 * 60 * 1000), wrap(async (req, res) => {
   const kind = clean(req.body.kind, 20);
   const spec = UPLOAD_KINDS[kind];
   if (!spec) return err(res, 400, 'Upload kind must be image, video or document.');
   const m = /^data:([\w/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.dataUrl || ''));
-  if (!m) return err(res, 400, 'Please choose a file to upload.');
+  if (!m || m[2].length % 4 !== 0) return err(res, 400, 'Please choose a file to upload.');
   const buf = Buffer.from(m[2], 'base64');
+  if (buf.toString('base64') !== m[2]) return err(res, 400, 'That file upload was corrupted. Please try again.');
   if (!buf.length) return err(res, 400, 'That file appears to be empty.');
   if (buf.length > spec.max) return err(res, 413, `File is too large. ${kind === 'video' ? 'Videos' : kind === 'image' ? 'Images' : 'Documents'} can be up to ${Math.round(spec.max / 1048576)}MB.`);
   const mime = sniffMime(buf);
   if (!mime || !spec.mimes[mime])
     return err(res, 400, kind === 'video' ? 'Please upload an MP4 or WebM video.' : kind === 'image' ? 'Please upload a PNG, JPG, WebP or GIF image.' : 'Please upload a PDF or image file.');
-  const record = { id: id(), ownerId: req.user.id, kind, mime, name: clean(req.body.name, 120) || ('upload.' + spec.mimes[mime]),
+  const declared = m[1].toLowerCase().replace('image/jpg', 'image/jpeg');
+  if (Object.values(UPLOAD_KINDS).some(k => k.mimes[declared]) && declared !== mime)
+    return err(res, 400, 'That file does not match its type. Please upload the original file.');
+  if (!validateFileStructure(buf, mime))
+    return err(res, 400, 'That file appears incomplete or corrupted. Please export it again and re-upload.');
+  const safeBase = (clean(req.body.name, 100).replace(/[\\/]/g, '').replace(/\.[a-z0-9]+$/i, '') || 'upload').slice(0, 80);
+  const record = { id: id(), ownerId: req.user.id, kind, mime,
+    visibility: (kind === 'document' || req.body.visibility === 'private') ? 'private' : 'public',
+    name: safeBase + '.' + spec.mimes[mime],
     size: buf.length, createdAt: now() };
   let storedIn = pool ? 'postgres' : 'memory';
   if (storageMode() === 'supabase-storage') {
@@ -817,8 +1056,49 @@ app.post('/api/uploads', auth, rateLimit(60, 15 * 60 * 1000), wrap(async (req, r
   }
   if (!record.storagePath) record.data = buf.toString('base64');
   if (pool) await persist('media', record); else memoryMedia.set(record.id, record);
-  res.status(201).json({ url: '/api/media/' + record.id, name: record.name, size: record.size, mime, storedIn });
+  res.status(201).json({ url: '/api/media/' + record.id, name: record.name, size: record.size, mime, storedIn, visibility: record.visibility });
 }));
+/* Private files (chat/milestone attachments, documents) need either a
+   short-lived signed link handed only to conversation participants, or
+   an authenticated owner/participant/admin session. Public profile/gig
+   media stays public. */
+function mediaToken(mid) {
+  const exp = Date.now() + 24 * 3600 * 1000;
+  return exp + '.' + crypto.createHmac('sha256', SECRET).update('media:' + mid + ':' + exp).digest('base64url');
+}
+function validMediaToken(mid, token) {
+  const [exp, sig] = String(token || '').split('.');
+  if (!exp || !sig || Number(exp) < Date.now()) return false;
+  const expect = crypto.createHmac('sha256', SECRET).update('media:' + mid + ':' + exp).digest('base64url');
+  return sig.length === expect.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect));
+}
+const signedAttachment = record => {
+  if (!record || !record.attachmentUrl) return record;
+  const mid = record.attachmentUrl.split('/').pop();
+  return { ...record, attachmentUrl: record.attachmentUrl + '?t=' + mediaToken(mid) };
+};
+const messageView = m => signedAttachment(m);
+const milestoneView = m => signedAttachment(m);
+async function canAccessPrivateMedia(req, record) {
+  if (validMediaToken(record.id, req.query.t)) return true;
+  const viewer = await optionalViewer(req);
+  if (!viewer) return false;
+  if (viewer.id === record.ownerId || viewer.role === 'admin') return true;
+  const url = '/api/media/' + record.id;
+  for (const m of db.messages) {
+    if (m.attachmentUrl !== url) continue;
+    const c = m.contractId && byId('contracts', m.contractId);
+    if (c && (c.buyerId === viewer.id || c.sellerId === viewer.id)) return true;
+    const p = m.proposalId && byId('proposals', m.proposalId);
+    if (p && (p.buyerId === viewer.id || p.sellerId === viewer.id)) return true;
+  }
+  for (const m of db.milestones) {
+    if (m.attachmentUrl !== url) continue;
+    const c = byId('contracts', m.contractId);
+    if (c && (c.buyerId === viewer.id || c.sellerId === viewer.id)) return true;
+  }
+  return false;
+}
 app.get('/api/media/:id', wrap(async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return err(res, 404, 'File not found.');
   let record = memoryMedia.get(req.params.id);
@@ -827,11 +1107,14 @@ app.get('/api/media/:id', wrap(async (req, res) => {
     record = r.rows[0] && r.rows[0].data;
   }
   if (!record) return err(res, 404, 'File not found.');
+  const isPrivate = record.visibility === 'private' || record.kind === 'document';
+  if (isPrivate && !(await canAccessPrivateMedia(req, record)))
+    return err(res, 403, 'This file is private. Sign in as a participant to view it.');
   if (record.storagePath && storageMode() === 'supabase-storage') {
     // Private bucket: hand out a short-lived signed URL so video range
     // requests are served by Supabase Storage, not this function.
     const sign = await storageFetch('/object/sign/' + (record.storageBucket || STORAGE_BUCKET) + '/' + record.storagePath,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: isPrivate ? 600 : 3600 }) });
     const signed = await sign.json().catch(() => ({}));
     if (sign.ok && signed.signedURL) return res.redirect(302, SUPABASE_URL + '/storage/v1' + signed.signedURL);
     console.error('Storage signed URL failed', sign.status);
@@ -840,7 +1123,7 @@ app.get('/api/media/:id', wrap(async (req, res) => {
   if (!record.data) return err(res, 404, 'File not found.');
   const buf = Buffer.from(record.data, 'base64');
   res.set({ 'Content-Type': record.mime, 'Content-Length': buf.length,
-    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Cache-Control': isPrivate ? 'private, max-age=3600' : 'public, max-age=31536000, immutable',
     'Content-Disposition': (record.kind === 'document' ? 'attachment' : 'inline') + '; filename="' + String(record.name || 'file').replace(/["\r\n]/g, '') + '"' });
   res.send(buf);
 }));
@@ -860,9 +1143,8 @@ app.post('/api/profile/switch-role', auth, wrap(async (req, res) => {
     if (!Array.isArray(u.portfolio)) u.portfolio = [];
   }
   await persist('users', u);
-  const out = { user: publicUser(u, true) };
-  if (!supabaseAuthOn()) out.token = signToken(u); // local token carries the role
-  res.json(out);
+  if (!supabaseAuthOn()) setAuthCookies(req, res, signToken(u)); // local token carries the role
+  res.json({ user: publicUser(u, true) });
 }));
 
 /* ---------------- forgot / reset password ---------------- */
@@ -1152,7 +1434,7 @@ app.patch('/api/proposals/:id', auth, wrap(async (req, res) => {
 function contractView(c) {
   const milestones = db.milestones.filter(m => m.contractId === c.id);
   const released = milestones.filter(m => m.status === 'released').reduce((a, m) => a + m.amount, 0);
-  return { ...c, milestones, releasedAmount: released,
+  return { ...c, milestones: milestones.map(milestoneView), releasedAmount: released,
     progress: milestones.length ? Math.round(milestones.filter(m => m.status === 'released').length / milestones.length * 100) : 0,
     buyer: publicUser(byId('users', c.buyerId)), seller: publicUser(byId('users', c.sellerId)),
     review: db.reviews.find(r => r.contractId === c.id) || null };
@@ -1164,7 +1446,7 @@ app.get('/api/contracts/:id', auth, (req, res) => {
   const c = byId('contracts', req.params.id);
   if (!c) return err(res, 404, 'Contract not found.');
   if (!isParty(c, req.user)) return err(res, 403, 'You are not part of this contract.');
-  res.json({ contract: contractView(c), messages: db.messages.filter(m => m.contractId === c.id) });
+  res.json({ contract: contractView(c), messages: db.messages.filter(m => m.contractId === c.id).map(messageView) });
 });
 app.patch('/api/contracts/:id', auth, wrap(async (req, res) => {
   const c = byId('contracts', req.params.id);
@@ -1267,7 +1549,7 @@ app.post('/api/milestones/:id/:action', auth, wrap(async (req, res) => {
     await persist('milestones', m);
     await notify(c.sellerId, `Revision requested on "${m.title}": ${note.slice(0, 120)}`, '#/contract/' + c.id);
   } else return err(res, 400, 'Unknown action.');
-  res.json({ milestone: m, contract: contractView(c) });
+  res.json({ milestone: milestoneView(m), contract: contractView(c) });
 }));
 
 /* ---------------- messages & reviews ---------------- */
@@ -1296,7 +1578,7 @@ async function postMessage(req, res, scope) {
     senderId: req.user.id, senderName: req.user.name, text, attachmentUrl, attachmentName: clean(req.body.attachmentName, 120), createdAt: now() };
   db.messages.push(m); await persist('messages', m);
   await notify(otherId, `New message from ${req.user.name}`, link);
-  res.status(201).json({ message: m });
+  res.status(201).json({ message: messageView(m) });
 }
 app.post('/api/contracts/:id/messages', auth, wrap((req, res) => postMessage(req, res, 'contract')));
 app.post('/api/proposals/:id/messages', auth, wrap((req, res) => postMessage(req, res, 'proposal')));
@@ -1304,7 +1586,7 @@ app.get('/api/proposals/:id/messages', auth, (req, res) => {
   const p = byId('proposals', req.params.id);
   if (!p) return err(res, 404, 'Proposal not found.');
   if (p.buyerId !== req.user.id && p.sellerId !== req.user.id) return err(res, 403, 'You are not part of this conversation.');
-  res.json({ messages: db.messages.filter(m => m.proposalId === p.id) });
+  res.json({ messages: db.messages.filter(m => m.proposalId === p.id).map(messageView) });
 });
 app.post('/api/contracts/:id/review', auth, wrap(async (req, res) => {
   const c = byId('contracts', req.params.id);
@@ -1406,7 +1688,7 @@ app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
     reviews: db.reviews.length, openReports: db.reports.filter(r=>r.status==='open').length, dbMode,
     demoUsers: db.users.filter(u=>u.isDemo).length, demoGigs: db.gigs.filter(g=>g.isDemo).length,
     storageMode: storageMode(), emailMode: emailEnabled() ? 'resend' : 'off',
-    captchaMode: captchaEnabled() ? 'turnstile' : 'honeypot+rate-limit', paymentsMode: 'tracking-only',
+    captchaMode: captchaMode(), paymentsMode: 'tracking-only',
   } });
 });
 app.get('/api/admin/users', auth, requireRole('admin'), (req, res) =>

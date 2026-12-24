@@ -2,8 +2,9 @@
 /* WorkNest SPA — buyer / seller / admin marketplace */
 const $ = s => document.querySelector(s);
 const app = $('#app');
-let token = localStorage.getItem('wn_token') || '';
-let refreshToken = localStorage.getItem('wn_refresh') || '';
+/* Session tokens are httpOnly cookies set by the server — never stored
+   in localStorage. Only the non-sensitive profile is cached locally. */
+localStorage.removeItem('wn_token'); localStorage.removeItem('wn_refresh');
 let user = JSON.parse(localStorage.getItem('wn_user') || 'null');
 let savedIds = new Set();
 const CATEGORIES = ['Development', 'Design', 'Writing', 'Marketing', 'Data', 'Video & Animation', 'Business', 'Music & Audio'];
@@ -59,7 +60,7 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('s
 const apiCache = new Map(), apiInflight = new Map();
 async function api(path, opts = {}) {
   const method = opts.method || 'GET';
-  const cacheable = method === 'GET' && !token && /^\/api\/(home|categories|gigs|sellers|requests)/.test(path);
+  const cacheable = method === 'GET' && !user && /^\/api\/(home|categories|gigs|sellers|requests)/.test(path);
   if (cacheable) {
     const hit = apiCache.get(path);
     if (hit && Date.now() - hit.at < 30000) return hit.data;
@@ -67,19 +68,19 @@ async function api(path, opts = {}) {
   }
   const run = (async () => {
   const res = await fetch(path, {
-    method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json', ...((opts.token || token) ? { Authorization: 'Bearer ' + (opts.token || token) } : {}) },
+    method: opts.method || 'GET', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(opts.token ? { Authorization: 'Bearer ' + opts.token } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let data = await res.json().catch(() => ({}));
-  if (res.status === 401 && refreshToken && !path.startsWith('/api/auth/')) {
+  if (res.status === 401 && user && !path.startsWith('/api/auth/')) {
     try {
-      const rr = await fetch('/api/auth/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }) });
+      const rr = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       const rd = await rr.json().catch(() => ({}));
-      if (rr.ok && rd.token) {
-        setSession(rd.token, rd.user, rd.refreshToken);
-        const retry = await fetch(path, { method: opts.method || 'GET',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      if (rr.ok && rd.user) {
+        setSession(rd.user);
+        const retry = await fetch(path, { method: opts.method || 'GET', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
           body: opts.body ? JSON.stringify(opts.body) : undefined });
         data = await retry.json().catch(() => ({}));
         if (retry.ok) { if (cacheable) apiCache.set(path, { at: Date.now(), data }); return data; }
@@ -102,12 +103,10 @@ function skeletonHome() {
     <section class="section"><div class="wrap"><div class="sk skLine w40"></div>
     <div class="grid">${'<div class="sk skGig"></div>'.repeat(3)}</div></div></section>`;
 }
-function setSession(t, u, refresh) {
-  token = t || ''; user = u || null;
-  if (refresh !== undefined) refreshToken = refresh || '';
-  if (t) { localStorage.setItem('wn_token', t); localStorage.setItem('wn_user', JSON.stringify(u));
-    if (refreshToken) localStorage.setItem('wn_refresh', refreshToken); else localStorage.removeItem('wn_refresh'); }
-  else { localStorage.removeItem('wn_token'); localStorage.removeItem('wn_user'); localStorage.removeItem('wn_refresh'); refreshToken = ''; savedIds = new Set(); }
+function setSession(u) {
+  user = u || null;
+  if (u) localStorage.setItem('wn_user', JSON.stringify(u));
+  else { localStorage.removeItem('wn_user'); savedIds = new Set(); }
   renderAuth();
 }
 async function loadSaved() {
@@ -138,11 +137,29 @@ async function mountCaptcha() {
   if (window.turnstile && document.getElementById('captchaBox'))
     turnstileWidget = window.turnstile.render('#captchaBox', { sitekey: cfg.turnstileSiteKey, theme: 'light' });
 }
-function captchaPayload() {
+async function captchaPayload() {
   const hp = document.getElementById('hpWebsite');
-  let captchaToken = '';
-  try { if (window.turnstile && turnstileWidget != null) captchaToken = window.turnstile.getResponse(turnstileWidget) || ''; } catch {}
-  return { website: hp ? hp.value : '', captchaToken };
+  const base = { website: hp ? hp.value : '' };
+  const cfg = await loadConfig();
+  if (cfg.turnstileSiteKey) {
+    let captchaToken = '';
+    try { if (window.turnstile && turnstileWidget != null) captchaToken = window.turnstile.getResponse(turnstileWidget) || ''; } catch {}
+    return { ...base, captchaToken };
+  }
+  // Built-in proof-of-work: find a counter with enough leading zero bits.
+  const box = document.getElementById('captchaBox');
+  if (box) box.innerHTML = '<p class="hint">Verifying your browser…</p>';
+  const ch = await api('/api/auth/challenge');
+  const enc = new TextEncoder();
+  for (let counter = 0; ; counter++) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(ch.nonce + ':' + counter)));
+    let bits = 0;
+    for (const byte of hash) { if (byte === 0) { bits += 8; continue; } bits += Math.clz32(byte) - 24; break; }
+    if (bits >= ch.difficulty) {
+      if (box) box.innerHTML = '<p class="hint">Browser verified.</p>';
+      return { ...base, powNonce: ch.nonce, powExp: ch.exp, powSig: ch.sig, powCounter: String(counter) };
+    }
+  }
 }
 const demoBadge = label => `<span class="demoBadge" title="Sample listing shown for demonstration">${label || 'Demo'}</span>`;
 const paymentsNote = '<div class="note paymentsNote"><b>Payments are tracking-only right now.</b> Milestone amounts and approvals are recorded in WorkNest, but no real money moves until a payment merchant account (Stripe / JazzCash / Easypaisa) is connected. Agree payment terms in chat before starting work.</div>';
@@ -182,16 +199,14 @@ function uploadField(id, label, accept, hint) {
 }
 async function signOut() {
   try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
-  setSession('', null); toast('Signed out.'); location.hash = '#/';
+  setSession(null); toast('Signed out.'); location.hash = '#/';
 }
 async function switchRole() {
   if (!user || user.role === 'admin') return;
   const target = user.role === 'seller' ? 'buyer' : 'seller';
   try {
     const d = await api('/api/profile/switch-role', { method: 'POST', body: { role: target } });
-    if (d.token) token = d.token;
     user = d.user; localStorage.setItem('wn_user', JSON.stringify(user));
-    if (d.token) localStorage.setItem('wn_token', d.token);
     toast(target === 'seller' ? 'Seller mode — publish gigs and receive orders.' : 'Buyer mode — hire freelancers and place orders.');
     renderAuth(); location.hash = '#/dashboard'; router();
   } catch (err) { toast(err.message); }
@@ -953,9 +968,9 @@ function viewLogin() {
   $('#loginForm').addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#lEmail').value.trim(), password: $('#lPass').value, ...captchaPayload() } });
+      const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#lEmail').value.trim(), password: $('#lPass').value, ...(await captchaPayload()) } });
       if (d.mfaRequired) { viewMfaStep(d); return; }
-      setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
+      setSession(d.user); await loadSaved();
       toast(`Welcome back, ${d.user.name.split(' ')[0]}!`);
       location.hash = d.user.role === 'admin' ? '#/admin' : '#/dashboard';
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -976,7 +991,7 @@ function viewMfaStep(mfa) {
     try {
       const d = await api('/api/auth/mfa/verify', { method: 'POST', token: mfa.token,
         body: { factorId: mfa.factorId, challengeId: mfa.challengeId, code: $('#mfaCode').value.trim() } });
-      setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
+      setSession(d.user); await loadSaved();
       toast(`Welcome back, ${d.user.name.split(' ')[0]}!`);
       location.hash = d.user.role === 'admin' ? '#/admin' : '#/dashboard';
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -997,7 +1012,7 @@ function viewForgot() {
   $('#forgotForm').addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      const d = await api('/api/auth/forgot-password', { method: 'POST', body: { email: $('#fEmail').value.trim(), ...captchaPayload() } });
+      const d = await api('/api/auth/forgot-password', { method: 'POST', body: { email: $('#fEmail').value.trim(), ...(await captchaPayload()) } });
       $('#authError').innerHTML = `<div class="note">${esc(d.message)}</div>`;
       if (d.devResetToken) location.hash = '#/reset-password?token=' + d.devResetToken;
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -1072,10 +1087,10 @@ function viewRegister() {
         role, location: $('#rLoc').value.trim(), bio: $('#rBio').value.trim(),
         headline: role === 'seller' ? $('#rHeadline').value.trim() : '',
         skills: role === 'seller' ? $('#rSkills').value.split(',').map(s => s.trim()).filter(Boolean) : [],
-        ...captchaPayload(),
+        ...(await captchaPayload()),
       } });
       if (d.needsEmailConfirmation) { toast(d.message || 'Please confirm your email, then sign in.'); location.hash = '#/login'; return; }
-      setSession(d.token, d.user, d.refreshToken || ''); await loadSaved();
+      setSession(d.user); await loadSaved();
       toast(role === 'seller' ? 'Seller account created — publish your first gig!' : 'Buyer account created — start browsing gigs!');
       location.hash = role === 'seller' ? '#/create-gig' : '#/gigs';
     } catch (err) { $('#authError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -1703,7 +1718,7 @@ async function bindMfaPanel() {
           e.preventDefault();
           try {
             const v = await api('/api/auth/mfa/verify', { method: 'POST', body: { factorId: en.factorId, code: $('#mfaEnrollCode').value.trim() } });
-            if (v.token) setSession(v.token, v.user, v.refreshToken || '');
+            if (v.user) setSession(v.user);
             toast('Two-factor authentication is on.');
             bindMfaPanel();
           } catch (err) { $('#mfaError').innerHTML = `<div class="errorBox">${esc(err.message)}</div>`; }
@@ -2237,7 +2252,7 @@ async function router() {
     if (seg[0] === 'admin') return await viewAdmin();
     app.innerHTML = errorState('That page does not exist.');
   } catch (err) {
-    if (/sign in/i.test(err.message) && user) { setSession('', null); }
+    if (/sign in/i.test(err.message) && user) { setSession(null); }
     app.innerHTML = errorState(err.message);
   }
 }
@@ -2251,10 +2266,8 @@ if (location.hash.includes('type=recovery')) {
 renderAuth();
 router();
 (async () => {
-  if (token) {
-    try { const d = await api('/api/auth/me'); user = d.user; localStorage.setItem('wn_user', JSON.stringify(user)); }
-    catch { setSession('', null); }
-  }
+  try { const d = await api('/api/auth/me'); user = d.user; localStorage.setItem('wn_user', JSON.stringify(user)); }
+  catch { if (user) setSession(null); }
   await loadSaved();
   renderAuth();
 })();

@@ -113,3 +113,14 @@ alter table worknest_media enable row level security;
 -- (SUPABASE_STORAGE_BUCKET to override) and stores new uploads there,
 -- serving short-lived signed URLs via GET /api/media/:id.
 -- worknest_media rows then hold metadata + storagePath instead of base64.
+
+-- Shared rate-limit buckets + single-use proof-of-work captcha nonces
+-- (created automatically by the API on boot; keys are SHA-256 hashes).
+create table if not exists worknest_rate_limits (
+  key text primary key, count int not null, reset_at timestamptz not null
+);
+create table if not exists worknest_challenges (
+  nonce text primary key, expires_at timestamptz not null
+);
+alter table worknest_rate_limits enable row level security;
+alter table worknest_challenges enable row level security;

@@ -142,8 +142,16 @@ admin: `GET /api/admin/stats|users|gigs|proposals|contracts`,
   notifications are sent (`emailMode: "off"` in `/api/health`).
 - **Captcha:** set `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`
   (Cloudflare Turnstile) to show a captcha on sign-in, register and
-  forgot-password. A honeypot field and rate limits protect those forms
-  either way.
+  forgot-password. Without Turnstile keys, a built-in single-use
+  proof-of-work challenge (shared via Postgres) + honeypot protects
+  those forms. Rate limits are also shared across serverless instances
+  via the `worknest_rate_limits` table (hashed IP/email buckets).
+- **Sessions:** access/refresh tokens are `httpOnly` `SameSite=Lax`
+  cookies (never localStorage); cross-site mutation requests are
+  rejected. Private uploads (chat/milestone attachments, documents)
+  require a participant session or a 24h signed link; public profile/gig
+  media stays public. Seller completion/on-time/repeat-client stats are
+  computed from real contracts — new sellers honestly show 0.
 - **Two-factor authentication:** users enable TOTP 2FA in
   Profile → Two-factor authentication (Supabase Auth). After enrolment,
   sign-in requires the 6-digit authenticator code, and password-only
